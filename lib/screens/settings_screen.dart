@@ -26,6 +26,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    // Look for a newer version each time Settings opens, not only at app start.
+    widget.store.checkForUpdate();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final isDesktop = MediaQuery.of(context).size.width >= 760;
     return ListenableBuilder(

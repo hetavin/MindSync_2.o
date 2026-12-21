@@ -708,15 +708,38 @@ class MindSyncStore extends ChangeNotifier {
   }
 
   /// Asks the server for the newest build. Quiet on failure: a missing notice is better than an error.
+  /// Asks the server for the newest version. A failed check (the server may still be waking up)
+  /// is retried a few times, and Settings checks again each time it opens.
   Future<void> checkForUpdate() async {
+    if (_checkingUpdate) return;
+    _checkingUpdate = true;
+    _updateRetry?.cancel();
+    var failed = false;
     try {
       final latest = await api.checkAppUpdate(updatePlatformName());
       availableUpdate =
           (latest != null && isNewerVersion(latest.version, kAppVersion)) ? latest : null;
+      _updateAttempts = 0;
     } catch (_) {
       availableUpdate = null;
+      failed = true;
+    } finally {
+      _checkingUpdate = false;
     }
     notifyListeners();
+    if (failed && ++_updateAttempts <= 3) {
+      _updateRetry = Timer(const Duration(seconds: 30), () => unawaited(checkForUpdate()));
+    }
+  }
+
+  bool _checkingUpdate = false;
+  int _updateAttempts = 0;
+  Timer? _updateRetry;
+
+  @override
+  void dispose() {
+    _updateRetry?.cancel();
+    super.dispose();
   }
 
   /// Lists the drives of a computer on this account ([op] "drives") or one folder on it.
