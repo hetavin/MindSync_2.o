@@ -1,0 +1,27 @@
+flowchart TD
+    BASE["<b>Base NLU model</b><br/>shared, versioned"]
+    DOM["<b>Domain packs</b><br/>optional vocabularies, routines"]
+    subgraph PA["Project A"]
+        OA["<b>Overlay A</b><br/>taught phrases, aliases, routines"]
+    end
+    subgraph PB["Project B"]
+        OB["<b>Overlay B</b><br/>taught phrases, aliases, routines"]
+    end
+    BASE --> PA
+    BASE --> PB
+    DOM -.-> PA
+    DOM -.-> PB
+    PA -.->|"opt-in, de-identified"| DATA["<b>Shared dataset</b>"]
+    PB -.->|"opt-in, de-identified"| DATA
+    DATA --> TRAIN["<b>Retrain</b><br/>new data plus replay"]
+    TRAIN --> GATE{"Never-worse gate<br/>frozen sets and all taught tests"}
+    GATE -->|pass| NEW["<b>New base version</b><br/>replaces the base in every project"]
+    GATE -->|fail| KEEP["<b>Keep current version</b>"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    class DATA,KEEP data
+    class BASE,TRAIN,NEW model
+    class DOM,OA,OB,GATE rule
+    style PA fill:#F7F7F7,stroke:#5E5E5E,color:#2C2C2C,stroke-dasharray:4 3
+    style PB fill:#F7F7F7,stroke:#5E5E5E,color:#2C2C2C,stroke-dasharray:4 3

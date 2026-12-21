@@ -1,0 +1,15 @@
+flowchart TD
+    C["<b>Correction or confirmation</b><br/>from a user"] --> Q{"Trusted label?"}
+    Q -->|"no: habit approval, tool failure, no feedback"| SK["<b>Do not learn</b>"]
+    Q -->|yes| FAST["<b>Fast path: personal overlay</b><br/>aliases, entity fixes, correction cache<br/>applies from the next command"]
+    Q -->|yes| DS["<b>Dataset</b><br/>gold, silver, negative<br/>versioned, opt-in, de-identified"]
+    DS --> TR["<b>Retrain on a schedule</b><br/>new data plus replay of old data"]
+    TR --> G{"Release gate"}
+    G -->|"frozen sets, replay and shadow pass"| CAN["<b>Canary, then promote</b><br/>keep the old model for rollback"]
+    G -->|"any regression"| KEEP["<b>Keep current model</b>"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    class C,SK,KEEP data
+    class TR,CAN model
+    class Q,FAST,DS,G rule

@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant S as Scheduler
+    participant G as Policy gate
+    participant DB as State store
+    participant A as Approver
+    S->>G: decide(step, resolved args)
+    G-->>S: require_approval, rule id
+    S->>DB: save approval request with args hash and expiry
+    S->>A: notify with template preview
+    Note over S,A: other branches keep running
+    A->>DB: approve or deny (authenticated)
+    DB-->>S: decision event
+    alt approved and args hash matches
+        Note over S,A: run the step
+    else denied or expired
+        Note over S,A: skip the step and its dependents
+    end

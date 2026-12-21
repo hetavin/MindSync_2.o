@@ -1,0 +1,24 @@
+flowchart TD
+    START["<b>Command</b>"] --> NEED{"Does the action need a device?<br/>open an app, a file, an alarm"}
+    NEED -->|"no: question or lookup"| BACK["<b>Run on the backend</b><br/>answer shows on this device"]
+    NEED -->|yes| NAMED{"Device named in the command?<br/>name or alias"}
+    NAMED -->|yes| ONE{"Exactly one match?"}
+    ONE -->|yes| TARGET["<b>Target chosen</b>"]
+    ONE -->|no| CHOOSE["<b>Ask which one</b><br/>buttons with device names"]
+    NAMED -->|no| DEF{"Taught default<br/>for this action?"}
+    DEF -->|yes| TARGET
+    DEF -->|no| HERE{"Can this device<br/>do it?"}
+    HERE -->|yes| TARGET
+    HERE -->|no| ONLINE{"Exactly one online<br/>device can?"}
+    ONLINE -->|yes| TARGET
+    ONLINE -->|no| CHOOSE
+    TARGET --> READY{"Target online and<br/>remote control allowed?"}
+    READY -->|yes| GO["<b>Build the plan</b><br/>with that device's tools"]
+    READY -->|no| OFF["<b>Tell the user</b><br/>offline or not allowed. Queue for a short time, or cancel"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class START,BACK,TARGET,GO data
+    class NEED,NAMED,ONE,DEF,HERE,ONLINE,READY rule
+    class CHOOSE,OFF human

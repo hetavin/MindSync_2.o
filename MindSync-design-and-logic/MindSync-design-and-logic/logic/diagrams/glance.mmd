@@ -1,0 +1,28 @@
+flowchart TD
+    U["<b>User command</b><br/>natural language"]
+    P["<b>Planner</b><br/>MindSync thin NLU, no LLM"]
+    PL["<b>Plan</b><br/>steps, args, dependencies"]
+    subgraph E["Execution engine"]
+        V["<b>Validate</b><br/>schema, tools, DAG"]
+        G["<b>Policy gate</b><br/>rules, approvals"]
+        S["<b>Scheduler</b><br/>parallel DAG"]
+        R["<b>Step runner</b><br/>retry, timeout"]
+        V --> G --> S --> R
+    end
+    T["<b>Tool adapters</b><br/>APIs, DB, shell, browser"]
+    ST["<b>State store</b><br/>outputs, resume"]
+    EV["<b>Event stream</b><br/>live status, audit"]
+    U --> P
+    P -.->|"unclear: ask the user"| U
+    P --> PL
+    PL --> E
+    E <--> T
+    E <--> ST
+    E --> EV
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef engine fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    class U,PL,T,ST,EV data
+    class P model
+    class V,G,S,R engine
+    style E fill:#F4FBF8,stroke:#0F6E56,color:#085041,stroke-dasharray:4 3

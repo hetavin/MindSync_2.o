@@ -1,0 +1,18 @@
+flowchart TD
+    S["<b>Scheduler</b><br/>steps whose dependencies succeeded"] --> G["<b>Policy gate</b><br/>allow, approve or deny"]
+    G -->|"allowed or approved"| RUN["<b>Run step</b><br/>resolve args, timeout, tool call"]
+    G -->|"denied or expired"| SK["<b>Skip step</b><br/>and its dependents"]
+    RUN --> OK{"Tool call<br/>succeeded?"}
+    OK -->|"transient error"| RT["<b>Retry with backoff</b><br/>reads or idempotent steps only"]
+    RT --> RUN
+    OK -->|yes| REC["<b>Record result</b><br/>state store and event stream"]
+    OK -->|"permanent error or retries used up"| FL["<b>Mark failed</b><br/>on_failure decides what happens next"]
+    SK --> REC
+    FL --> REC
+    REC --> NX{"Steps left?"}
+    NX -->|yes| S
+    NX -->|"no, or run aborted"| DN["<b>Run report</b><br/>per-step status and outputs"]
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef neutral fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    class S,G,RUN,OK,RT,NX rule
+    class SK,REC,FL,DN neutral

@@ -1,0 +1,23 @@
+flowchart TD
+    CMD["<b>Command</b><br/>from the user"] --> NLU["<b>NLU planner</b>"]
+    NLU --> Q{"Known action?"}
+    Q -->|yes| ACT["<b>Normal plan</b><br/>engine runs it"]
+    Q -->|"no: question or out of scope"| INFO{"Information request?<br/>intent or question rule"}
+    INFO -->|no| ASK["<b>Ask once or teach</b>"]
+    INFO -->|yes| ROUTE{"Source router<br/>explicit source, catalog match"}
+    ROUTE -->|"internal data"| DB["<b>Database or document search</b><br/>named read-only queries"]
+    ROUTE -->|"structured facts"| API["<b>Knowledge APIs</b><br/>weather, currency, encyclopedia"]
+    ROUTE -->|"anything else"| WEB["<b>Web search provider</b><br/>swappable adapter"]
+    DB --> EX["<b>Extract and rank</b><br/>no generative LLM"]
+    API --> EX
+    WEB --> EX
+    EX --> ANS["<b>Answer with sources</b><br/>direct answer, or top results"]
+    ANS --> LOG["<b>Log feedback</b><br/>clicks, corrections, gaps"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class CMD,ACT,ANS,LOG data
+    class NLU,EX model
+    class Q,INFO,ROUTE,DB,API,WEB rule
+    class ASK human

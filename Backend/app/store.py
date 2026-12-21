@@ -1,0 +1,323 @@
+"""Persistence. Every read and write is scoped by account_id where the data belongs to an account."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from .db import connect, init_db
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _account(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    data = dict(row)
+    data["recovery_hashes"] = json.loads(data["recovery_hashes"])
+    data["allowed_domains"] = json.loads(data["allowed_domains"])
+    return data
+
+
+def _step(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    data["output"] = json.loads(data.pop("output_json")) if data["output_json"] else None
+    return data
+
+
+def _event(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    data["data"] = json.loads(data.pop("data_json"))
+    return data
+
+
+class Store:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        init_db(self.db_path)
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        conn = connect(self.db_path)
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    # ---- accounts -------------------------------------------------------
+
+    def create_account(self, *, account_id: str, email: str, password_hash: str, totp_secret: str,
+                       recovery_hashes: list[str], allowed_domains: list[str], now: float) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO accounts (id, email, password_hash, totp_secret, recovery_hashes, allowed_domains, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (account_id, email, password_hash, totp_secret, _dump(recovery_hashes), _dump(allowed_domains), now),
+            )
+
+    def account_by_email(self, email: str) -> dict | None:
+        with self.tx() as c:
+            return _account(c.execute("SELECT * FROM accounts WHERE email = ?", (email,)).fetchone())
+
+    def account(self, account_id: str) -> dict | None:
+        with self.tx() as c:
+            return _account(c.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone())
+
+    def update_account(self, account_id: str, **fields: Any) -> None:
+        allowed = {"recovery_hashes", "allowed_domains", "last_totp_step"}
+        assignments, values = [], []
+        for name, value in fields.items():
+            if name not in allowed:
+                raise ValueError(f"cannot update {name}")
+            assignments.append(f"{name} = ?")
+            values.append(_dump(value) if isinstance(value, list) else value)
+        with self.tx() as c:
+            c.execute(f"UPDATE accounts SET {', '.join(assignments)} WHERE id = ?", (*values, account_id))
+
+    # ---- sessions and sign-in throttling ----------------------------------
+
+    def create_session(self, token_hash: str, account_id: str, expires_at: float, now: float) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                      (token_hash, account_id, now, expires_at))
+
+    def session(self, token_hash: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_session(self, token_hash: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def add_login_failure(self, key: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO login_failures (key, ts) VALUES (?, ?)", (key, now))
+
+    def count_login_failures(self, key: str, since: float) -> int:
+        with self.tx() as c:
+            row = c.execute("SELECT COUNT(*) AS n FROM login_failures WHERE key = ? AND ts >= ?", (key, since)).fetchone()
+        return int(row["n"])
+
+    # ---- daily budgets ------------------------------------------------------
+
+    def try_consume(self, account_id: str, name: str, day: str, limit: int) -> bool:
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO usage_counters (account_id, name, day, used) VALUES (?, ?, ?, 0)",
+                      (account_id, name, day))
+            used = c.execute("SELECT used FROM usage_counters WHERE account_id = ? AND name = ? AND day = ?",
+                             (account_id, name, day)).fetchone()["used"]
+            if used >= limit:
+                return False
+            c.execute("UPDATE usage_counters SET used = used + 1 WHERE account_id = ? AND name = ? AND day = ?",
+                      (account_id, name, day))
+            return True
+
+    # ---- runs and steps -------------------------------------------------------
+
+    def create_run(self, run: dict, steps: list[dict]) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO runs (id, account_id, goal, plan_json, plan_hash, status, error, created_at, updated_at, deadline_ts)"
+                " VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+                (run["id"], run["account_id"], run["goal"], run["plan_json"], run["plan_hash"], run["status"],
+                 run["created_at"], run["created_at"], run["deadline_ts"]),
+            )
+            for step in steps:
+                c.execute(
+                    "INSERT INTO steps (run_id, step_id, tool, effect, status, attempts) VALUES (?, ?, ?, ?, 'pending', 0)",
+                    (run["id"], step["step_id"], step["tool"], step["effect"]),
+                )
+
+    def get_run(self, account_id: str, run_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM runs WHERE id = ? AND account_id = ?", (run_id, account_id)).fetchone()
+        return dict(row) if row else None
+
+    def list_runs(self, account_id: str, limit: int = 50) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM runs WHERE account_id = ? ORDER BY created_at DESC LIMIT ?",
+                             (account_id, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_run_status(self, run_id: str, status: str, now: float, error: str | None = None) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE runs SET status = ?, updated_at = ?, error = COALESCE(?, error) WHERE id = ?",
+                      (status, now, error, run_id))
+
+    def set_run_deadline(self, run_id: str, deadline_ts: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE runs SET deadline_ts = ? WHERE id = ?", (deadline_ts, run_id))
+
+    def list_steps(self, run_id: str) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY rowid", (run_id,)).fetchall()
+        return [_step(r) for r in rows]
+
+    def update_step(self, run_id: str, step_id: str, **fields: Any) -> None:
+        allowed = {"status", "attempts", "output", "error", "reason", "started_at", "finished_at"}
+        assignments, values = [], []
+        for name, value in fields.items():
+            if name not in allowed:
+                raise ValueError(f"cannot update step field {name}")
+            if name == "output":
+                assignments.append("output_json = ?")
+                values.append(None if value is None else _dump(value))
+            else:
+                assignments.append(f"{name} = ?")
+                values.append(value)
+        with self.tx() as c:
+            c.execute(f"UPDATE steps SET {', '.join(assignments)} WHERE run_id = ? AND step_id = ?",
+                      (*values, run_id, step_id))
+
+    def add_event(self, account_id: str, run_id: str, type_: str, data: dict, now: float) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO events (account_id, run_id, ts, type, data_json) VALUES (?, ?, ?, ?, ?)",
+                      (account_id, run_id, now, type_, _dump(data)))
+
+    def list_events(self, account_id: str, run_id: str, after: int = 0, limit: int = 500) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute(
+                "SELECT * FROM events WHERE run_id = ? AND account_id = ? AND id > ? ORDER BY id LIMIT ?",
+                (run_id, account_id, after, limit),
+            ).fetchall()
+        return [_event(r) for r in rows]
+
+    # ---- approvals ------------------------------------------------------------
+
+    def create_approval(self, approval: dict) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO approvals (id, account_id, run_id, step_id, tool, resolved_args_json, args_hash, status,"
+                " requested_at, expires_at, used_at, decided_at, decided_by, reason)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, NULL, NULL)",
+                (approval["id"], approval["account_id"], approval["run_id"], approval["step_id"], approval["tool"],
+                 _dump(approval["resolved_args"]), approval["args_hash"], approval["requested_at"],
+                 approval["expires_at"]),
+            )
+
+    def _approval(self, row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        data = dict(row)
+        data["resolved_args"] = json.loads(data.pop("resolved_args_json"))
+        return data
+
+    def latest_approval(self, run_id: str, step_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute(
+                "SELECT * FROM approvals WHERE run_id = ? AND step_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1",
+                (run_id, step_id),
+            ).fetchone()
+        return self._approval(row)
+
+    def approval(self, account_id: str, approval_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM approvals WHERE id = ? AND account_id = ?", (approval_id, account_id)).fetchone()
+        return self._approval(row)
+
+    def approvals_for_run(self, run_id: str) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM approvals WHERE run_id = ? ORDER BY requested_at", (run_id,)).fetchall()
+        return [self._approval(r) for r in rows]
+
+    def pending_approvals(self, account_id: str, now: float) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute(
+                "SELECT * FROM approvals WHERE account_id = ? AND status = 'pending' AND expires_at > ?"
+                " ORDER BY requested_at",
+                (account_id, now),
+            ).fetchall()
+        return [self._approval(r) for r in rows]
+
+    def set_approval(self, approval_id: str, **fields: Any) -> None:
+        allowed = {"status", "used_at", "decided_at", "decided_by", "reason"}
+        assignments, values = [], []
+        for name, value in fields.items():
+            if name not in allowed:
+                raise ValueError(f"cannot update approval field {name}")
+            assignments.append(f"{name} = ?")
+            values.append(value)
+        with self.tx() as c:
+            c.execute(f"UPDATE approvals SET {', '.join(assignments)} WHERE id = ?", (*values, approval_id))
+
+    # ---- teach-once overlay -----------------------------------------------------
+
+    def overlay_upsert(self, *, entry_id: str, account_id: str, phrase: str, phrase_norm: str, plan_json: str,
+                       now: float) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO overlay (id, account_id, phrase, phrase_norm, plan_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (account_id, phrase_norm) DO UPDATE SET phrase = excluded.phrase,"
+                " plan_json = excluded.plan_json, created_at = excluded.created_at",
+                (entry_id, account_id, phrase, phrase_norm, plan_json, now),
+            )
+
+    def overlay_find(self, account_id: str, phrase_norm: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM overlay WHERE account_id = ? AND phrase_norm = ?",
+                            (account_id, phrase_norm)).fetchone()
+        return dict(row) if row else None
+
+    def overlay_list(self, account_id: str) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM overlay WHERE account_id = ? ORDER BY created_at", (account_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def overlay_delete(self, account_id: str, entry_id: str) -> bool:
+        with self.tx() as c:
+            cur = c.execute("DELETE FROM overlay WHERE id = ? AND account_id = ?", (entry_id, account_id))
+            return cur.rowcount > 0
+
+    # ---- devices --------------------------------------------------------------
+
+    def device_insert(self, device: dict) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO devices (id, account_id, name, platform, roles, public_key, status, approved_by, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (device["id"], device["account_id"], device["name"], device["platform"], _dump(device["roles"]),
+                 device.get("public_key"), device["status"], device.get("approved_by"), device["created_at"]),
+            )
+
+    def devices(self, account_id: str) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM devices WHERE account_id = ? ORDER BY created_at", (account_id,)).fetchall()
+        return [self._device(r) for r in rows]
+
+    def _device(self, row: sqlite3.Row | None) -> dict | None:
+        if row is None:
+            return None
+        data = dict(row)
+        data["roles"] = json.loads(data["roles"])
+        return data
+
+    def device(self, account_id: str, device_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM devices WHERE id = ? AND account_id = ?", (device_id, account_id)).fetchone()
+        return self._device(row)
+
+    def device_set_status(self, account_id: str, device_id: str, status: str, approved_by: str | None) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE devices SET status = ?, approved_by = ? WHERE id = ? AND account_id = ?",
+                      (status, approved_by, device_id, account_id))
+
+    def device_delete(self, account_id: str, device_id: str) -> bool:
+        with self.tx() as c:
+            cur = c.execute("DELETE FROM devices WHERE id = ? AND account_id = ?", (device_id, account_id))
+            return cur.rowcount > 0
+
+    def active_device_count(self, account_id: str) -> int:
+        with self.tx() as c:
+            row = c.execute("SELECT COUNT(*) AS n FROM devices WHERE account_id = ? AND status = 'active'",
+                            (account_id,)).fetchone()
+        return int(row["n"])

@@ -1,0 +1,20 @@
+sequenceDiagram
+    participant C as Controller (phone)
+    participant B as Backend (relay)
+    participant S as Source device
+    participant D as Destination device
+    Note over C: Pick files and a destination.<br/>Preview from a fixed template:<br/>names, sizes, from and to.<br/>Fingerprint or face signs the job.
+    C->>B: signed transfer job (source, destination, file list hash, expiry, counter)
+    B->>S: job
+    B->>D: job
+    Note over S,D: Each device checks the signature, expiry, counter,<br/>device certificates and its own switch<br/>(take files from allowed folders / receive files).
+    S-->>D: one-time key agreed from the two device keys<br/>(the backend cannot read it)
+    S->>B: encrypted chunk 1 of n, with its hash
+    B->>D: encrypted chunk 1
+    Note over D: Decrypts, checks the chunk hash,<br/>writes to a temporary name in Received files.
+    D-->>B: chunk 1 received
+    B-->>S: continue
+    Note over S,D: Chunks repeat. If the link drops, the transfer<br/>resumes from the next chunk number.
+    Note over D: Whole-file SHA-256 matches.<br/>Renames into Received files, never overwrites,<br/>never opens or runs the file.
+    D-->>B: done (names and sizes only)
+    B-->>C: done

@@ -1,0 +1,15 @@
+flowchart TD
+    P0["<b>Step 0: contract and shared tests</b><br/>NLU output, plan JSON, policy rules, test cases"] --> P1["<b>Step 1: Python backend</b><br/>NLU service, plan compiler, lookup tools, accounts and sign-in"]
+    P1 --> P2["<b>Step 2: devices</b><br/>registry, join by sign-in, relay, signed jobs, headless Dart target agent on Windows"]
+    P2 --> P3["<b>Step 3: Flutter on desktop</b><br/>controller screen, tray agent, file browse and transfer, Windows, macOS, Linux"]
+    P3 --> P4["<b>Step 4: Android</b><br/>controller first, Kotlin plugin for phone tools"]
+    P4 --> P5["<b>Step 5: iOS</b><br/>controller, needs a Mac, App Intents and Shortcuts"]
+    P5 --> P6["<b>Step 6: offline and sync</b><br/>optional on-device NLU, shared overlay"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class P0,P2 rule
+    class P1 model
+    class P3,P4,P5 data
+    class P6 human

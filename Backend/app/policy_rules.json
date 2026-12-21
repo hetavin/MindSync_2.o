@@ -1,0 +1,32 @@
+{
+  "version": "1",
+  "comment": "Rules are data. Deny beats require_approval, which beats allow. If no rule allows a step, it is denied.",
+  "rules": [
+    {
+      "id": "read-allow",
+      "match": {"effect": "read"},
+      "action": "allow",
+      "reason": "read-only tools are allowed for a signed-in account"
+    },
+    {
+      "id": "http-get-not-allowlisted",
+      "match": {"tool": "http.get"},
+      "when": [{"path": "args.url", "op": "host_not_in_ref", "value_ref": "account.allowed_domains"}],
+      "action": "deny",
+      "reason": "http.get only reaches hosts on this account's allowlist"
+    },
+    {
+      "id": "write-relative-path",
+      "match": {"effect": "write"},
+      "when": [{"path": "args.path", "op": "safe_relpath"}],
+      "action": "allow",
+      "reason": "writes are allowed inside the account workspace"
+    },
+    {
+      "id": "destructive-needs-approval",
+      "match": {"effect": "destructive"},
+      "action": "require_approval",
+      "reason": "destructive steps always need a person's approval"
+    }
+  ]
+}

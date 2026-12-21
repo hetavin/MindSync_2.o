@@ -1,0 +1,22 @@
+flowchart TD
+    CMD["<b>Command</b><br/>typed or spoken on any device"] --> CTRL["<b>Controller app</b><br/>phone, Windows, macOS or Linux"]
+    CTRL -->|"text, device hint"| BE["<b>Python backend: understand</b><br/>NLU, overlay, device registry, plan compiler"]
+    BE -->|"plan using the target's tools"| TIER{"Controller checks the plan<br/>risk tier"}
+    TIER -->|"low risk"| SIGN["<b>Controller signs the plan</b><br/>key in secure hardware"]
+    TIER -->|"needs a look"| ASK["<b>Preview and biometric</b><br/>user confirms on the controller"]
+    ASK --> SIGN
+    SIGN -->|"signed job"| RELAY["<b>Backend relay</b><br/>queue and route, no authority"]
+    RELAY -->|"target's outbound connection"| TGT{"<b>Target agent checks</b><br/>signature, expiry, allowed controller"}
+    TGT -->|rejected| REJ["<b>Refused and logged</b>"]
+    TGT -->|accepted| ENG{"<b>Engine and policy gate</b><br/>on the target, step approvals if needed"}
+    ENG --> TOOLS["<b>Target tools</b><br/>run as the signed-in user"]
+    TOOLS --> RES["<b>Progress and result</b><br/>back through the relay"]
+    RES --> SHOW["<b>Controller shows the result</b>"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class CTRL,RELAY,TOOLS,RES,SHOW data
+    class BE model
+    class TIER,SIGN,TGT,ENG rule
+    class CMD,ASK,REJ human

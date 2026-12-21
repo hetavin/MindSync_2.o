@@ -1,0 +1,16 @@
+flowchart TD
+    A["<b>Step ready</b><br/>arguments resolved"] --> G["<b>Policy gate</b><br/>rules only, no LLM"]
+    G --> AL["<b>Allow</b><br/>a rule permits it"]
+    G --> RA["<b>Require approval</b><br/>destructive, risky"]
+    G --> DN["<b>Deny</b><br/>no rule allows it"]
+    AL --> RUN["<b>Run step</b><br/>tool adapter call"]
+    RA --> H["<b>Human decides</b><br/>approve, deny, expire"]
+    H -->|approved| RUN
+    H -->|"denied or expired"| SK["<b>Skip and log</b><br/>dependents skipped"]
+    DN --> SK
+    classDef neutral fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class A,RUN,SK neutral
+    class G,AL,RA,DN rule
+    class H human

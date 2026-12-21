@@ -1,0 +1,21 @@
+flowchart TD
+    INST["<b>Install the app</b><br/>on the new device"] --> SIGN["<b>Sign in to the same account</b><br/>password and second factor"]
+    SIGN --> KEY["<b>Device makes its own key</b><br/>in secure hardware, never leaves"]
+    KEY --> PEND["<b>Backend lists it as pending</b><br/>public key only"]
+    PEND --> OTH{"Another device of this<br/>account is reachable?"}
+    OTH -->|yes| ASK["<b>Approve on that device</b><br/>name, platform and time shown, biometric signs"]
+    OTH -->|"no: first device or all lost"| REC["<b>Second factor or recovery code</b><br/>every computer must be allowed again"]
+    ASK -->|"Not me"| DENY["<b>Refused</b><br/>sign out everywhere"]
+    ASK -->|approved| CERT["<b>Device joins the account</b><br/>certificate signed by a trusted device"]
+    REC --> CERT
+    CERT --> LIST["<b>Member of the account</b><br/>sees the device list, can send commands"]
+    LIST --> ALLOW{"<b>Each computer decides</b><br/>switch on at that computer, off by default"}
+    ALLOW -->|on| CAN["<b>May command that computer</b>"]
+    ALLOW -->|off| CANT["<b>Cannot command that computer</b>"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class INST,SIGN,KEY,PEND,LIST,CERT data
+    class OTH,ALLOW rule
+    class ASK,REC,DENY,CAN,CANT human

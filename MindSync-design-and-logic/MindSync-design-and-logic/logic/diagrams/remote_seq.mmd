@@ -1,0 +1,20 @@
+sequenceDiagram
+    participant P as Phone (controller)
+    participant B as Backend
+    participant W as Windows PC (target)
+    P->>B: command text, "on my office PC"
+    B-->>P: plan using the PC's tools
+    Note over P: Preview if the plan is risky.<br/>User confirms with fingerprint or face.
+    P->>B: signed job (plan hash, expiry, counter)
+    B->>W: job over the PC's outbound connection
+    Note over W: Checks signature, expiry, counter<br/>and allowed controller. Then the policy gate.
+    W-->>B: step 1 done
+    B-->>P: progress
+    W->>B: step 2 needs approval (resolved arguments)
+    B->>P: notification: approve?
+    Note over P: Preview from a fixed template.<br/>Biometric signs the approval.
+    P->>B: signed approval (run, step, args hash, nonce)
+    B->>W: approval
+    Note over W: Verifies signature and nonce.<br/>Runs step 2.
+    W-->>B: result
+    B-->>P: result

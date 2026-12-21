@@ -1,0 +1,17 @@
+flowchart TD
+    R["<b>NLU result</b><br/>intent, plan items, flags"] --> Q1{"Clear and in scope?"}
+    Q1 -->|"ambiguous, unknown, out of scope, needs context"| ASK["<b>Ask the user</b><br/>nothing runs"]
+    Q1 -->|yes| Q2{"Each plan item<br/>can be compiled?"}
+    Q2 -->|"unrecognized, no tool, low confidence"| ASK
+    Q2 -->|"prohibited by a negation"| DROP["<b>Drop the step</b><br/>record a policy deny"]
+    Q2 -->|yes| MAP["<b>Map to engine step</b><br/>action to tool, entities to args"]
+    MAP --> Q3{"ask_user or<br/>approval_required?"}
+    Q3 -->|yes| APP["<b>Person approves the plan</b><br/>before anything runs"]
+    Q3 -->|no| VAL["<b>Engine plan JSON</b><br/>validate, policy gate, run"]
+    APP --> VAL
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class R model
+    class Q1,Q2,Q3,MAP,DROP,VAL rule
+    class ASK,APP human

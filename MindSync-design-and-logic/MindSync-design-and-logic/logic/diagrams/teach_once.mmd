@@ -1,0 +1,20 @@
+flowchart TD
+    CMD["<b>Command</b><br/>from the user"] --> OV{"Taught before?<br/>overlay lookup"}
+    OV -->|"yes: exact or pattern match"| TAUGHT["<b>Use the taught plan</b><br/>no unknown, no repeat question"]
+    OV -->|no| M["<b>NLU model</b><br/>predict"]
+    M --> Q{"Understood?"}
+    Q -->|yes| PLAN["<b>Plan</b>"]
+    Q -->|"unknown, ambiguous, out of scope"| ASK["<b>Ask once</b><br/>pick an action, explain it, or teach a routine"]
+    ASK --> SAVE["<b>Save immediately</b><br/>overlay entry plus a regression test"]
+    SAVE --> TAUGHT
+    TAUGHT --> PLAN
+    PLAN --> GATE["<b>Policy gate</b><br/>understanding is not permission"]
+    GATE --> RUN["<b>Run, ask approval or deny</b><br/>by the rules"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class CMD,PLAN data
+    class M model
+    class OV,Q,TAUGHT,SAVE,GATE,RUN rule
+    class ASK human

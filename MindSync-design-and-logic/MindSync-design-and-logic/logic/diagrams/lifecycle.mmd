@@ -1,0 +1,15 @@
+stateDiagram-v2
+    [*] --> pending
+    pending --> skipped: dependency failed or skipped
+    pending --> waiting_approval: gate requires approval
+    pending --> running: dependencies succeeded and gate allows
+    pending --> cancelled: run aborted
+    waiting_approval --> running: approved
+    waiting_approval --> skipped: denied or expired
+    running --> running: transient error, retry with backoff
+    running --> succeeded: tool returned
+    running --> failed: permanent error or retries exhausted
+    succeeded --> [*]
+    failed --> [*]
+    skipped --> [*]
+    cancelled --> [*]

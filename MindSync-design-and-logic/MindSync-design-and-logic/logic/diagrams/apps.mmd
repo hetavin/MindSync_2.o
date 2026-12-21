@@ -1,0 +1,18 @@
+flowchart TD
+    USER["<b>User</b><br/>types or speaks a command"] --> APP["<b>Flutter app</b><br/>Windows, macOS, Linux, Android, iOS"]
+    APP -->|"command text"| NLU["<b>Python backend: understand</b><br/>thin NLU, user overlay, plan compiler"]
+    NLU -->|"plan JSON"| ENG{"<b>Engine on the device</b><br/>validate, policy gate, approvals"}
+    ENG -->|"device steps"| DEV["<b>Platform tools</b><br/>apps, files, alarms, calls"]
+    ENG -->|"lookup steps"| LOOK["<b>Python backend: lookup tools</b><br/>Google adapter, databases, budgets"]
+    DEV --> OUT["<b>Result to the user</b><br/>with approval prompts and sources"]
+    LOOK --> OUT
+    OUT --> LOG["<b>Feedback and episodes</b><br/>sent to the backend"]
+    LOG --> TRAIN["<b>Python backend: learn</b><br/>labels, retraining, release gate"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class APP,DEV,LOOK,OUT,LOG data
+    class NLU,TRAIN model
+    class ENG rule
+    class USER human

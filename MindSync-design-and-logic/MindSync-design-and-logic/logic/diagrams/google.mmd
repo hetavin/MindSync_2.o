@@ -1,0 +1,24 @@
+flowchart TD
+    S["<b>web.search step</b><br/>query built from topic words only"] --> P{"Policy gate<br/>egress, budget, privacy"}
+    P -->|denied| X["<b>Tell the user why</b><br/>search is off or budget used up"]
+    P -->|allowed| K{"Cache hit?"}
+    K -->|yes| R["<b>Results</b><br/>title, url, snippet, source"]
+    K -->|no| B{"Google adapter<br/>which backend is enabled?"}
+    B -->|"existing key, until 2027-01-01"| C["<b>Custom Search JSON API</b>"]
+    B -->|"partner agreement approved"| W["<b>Web Search Service API</b><br/>full web"]
+    B -->|"chosen sites only"| V["<b>Vertex AI Search</b><br/>up to 50 domains"]
+    B -->|"none enabled"| F["<b>Search unavailable</b><br/>show internal results, log a gap"]
+    C --> E{"Call worked?"}
+    W --> E
+    V --> E
+    E -->|"no: quota, ended, error"| F
+    E -->|yes| N["<b>Normalise</b><br/>one result shape, then cache"]
+    N --> R
+    R --> OUT["<b>Extract and answer</b><br/>with sources"]
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class S,R,N,OUT,C,W,V data
+    class P,K,B,E rule
+    class X,F human

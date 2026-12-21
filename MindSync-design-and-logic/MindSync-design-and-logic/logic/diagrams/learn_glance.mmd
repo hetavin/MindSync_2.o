@@ -1,0 +1,29 @@
+flowchart TD
+    USER["<b>User</b><br/>commands, corrections, approvals"]
+    subgraph RT["Runtime"]
+        NLU["<b>NLU planner</b><br/>current model + personal overlay"]
+        ENG["<b>Execution engine</b><br/>validate, policy gate, run"]
+        NLU --> ENG
+    end
+    USER --> NLU
+    ENG -->|"result or question"| USER
+    ENG --> LOG["<b>Episode log</b><br/>text, plan, decisions, outcome"]
+    USER -.->|"edits, answers, undo"| LOG
+    LOG --> LAB["<b>Attribution and labelling</b><br/>whose mistake was it?"]
+    LAB --> L1["<b>NLU learner</b><br/>overlay now, retrain later"]
+    LAB --> L2["<b>Engine tuner</b><br/>timeouts, retries, defaults"]
+    L1 --> GATE{"Release gate<br/>frozen sets, replay, canary"}
+    GATE -->|pass| NLU
+    GATE -->|fail| KEEP["<b>Keep current model</b>"]
+    L2 --> ENG
+    L2 -.->|"rule suggestions"| HUM["<b>Person reviews</b><br/>accept or reject"]
+    HUM -->|accepted| ENG
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class USER,LOG,KEEP data
+    class NLU,L1 model
+    class ENG,LAB,L2,GATE rule
+    class HUM human
+    style RT fill:#F7F7F7,stroke:#5E5E5E,color:#2C2C2C,stroke-dasharray:4 3

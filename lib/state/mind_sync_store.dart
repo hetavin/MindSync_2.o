@@ -1,0 +1,661 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import '../engine/execution_engine.dart';
+import '../engine/mind_sync_nlu.dart';
+import '../engine/models.dart';
+
+enum AuthFlowStage {
+  authenticated,
+  welcome,
+  createAccount,
+  signIn,
+  secondStepCode,
+  recoveryCode,
+  approveComputer,
+  setupDevice,
+}
+
+class MindSyncStore extends ChangeNotifier {
+  MindSyncStore() {
+    _engine = ExecutionEngine(registry: _buildToolRegistry());
+  }
+
+  late final ExecutionEngine _engine;
+  final MindSyncNlu _nlu = MindSyncNlu();
+
+  // Auth & onboarding
+  AuthFlowStage authStage = AuthFlowStage.authenticated;
+  String userEmail = '';
+  String recoveryCode = '';
+  String currentDeviceName = '';
+  bool isPhoneMode = false;
+
+  // Theme & Settings
+  ThemeMode themeMode = ThemeMode.system;
+  bool startAtSignIn = true;
+  bool keepRunningInTray = true;
+  String quickCommandShortcut = 'Ctrl  Space';
+
+  // Notifications
+  bool notifyRunFinished = true;
+  bool notifyRunFailed = true;
+  bool notifyFileTransferFinished = true;
+  bool notifyAnswers = false;
+  bool quietHours = false;
+
+  // Security & Privacy
+  bool approveWithBiometric = true;
+  String lockAppAfter = '1 minute';
+  bool webLookupsEnabled = true;
+  bool helpImproveSharedModel = false;
+  String keepCommandHistory = '90 days';
+
+  // Search and lookups (Google-only mode)
+  bool searchWithGoogle = true;
+  bool searchEncyclopedias = true;
+  bool searchGovernmentSites = true;
+  bool searchNewsSites = true;
+  int dailySearchLimit = 100;
+
+  // Remote commands on this computer (Screen 42)
+  bool allowRemoteCommands = true;
+  bool pauseAllRemote = false;
+  bool allowFilesSeeNames = true;
+  bool allowFilesTake = false;
+  final Map<String, bool> controllerAllowSwitches = {};
+  final List<String> allowedComputerFolders = [];
+  bool allowScripts = false;
+
+  // Setup toggles (Screen 6 & 51)
+  bool setupSendFromThisDevice = true;
+  bool setupBiometricApprove = true;
+  bool setupAllowRemoteOnThisDevice = false;
+
+  // Active target
+  String selectedTargetDeviceId = '';
+
+  // Domain Collections
+  final List<DeviceInfo> devices = [];
+  final List<RunRecord> runs = [];
+  final List<FileTransferJob> transfers = [];
+  final List<TaughtPhrase> phrases = [];
+  final List<TaughtAlias> aliases = [];
+  final List<TaughtRoutine> routines = [];
+  final List<DeviceDefault> defaults = [];
+  final List<AlwaysAllowRule> alwaysAllowRules = [];
+  final List<Map<String, String>> recentRemoteCommands = [];
+
+  // Live overlay / small window toggles
+  bool showQuickCommand = false;
+  bool showTrayPopover = false;
+  ApprovalRequest? pendingComputerApproval;
+
+  final Set<String> _cancelledRunIds = {};
+
+  Map<String, ToolDef> _buildToolRegistry() {
+    return {
+      'fs.find': ToolDef(
+        name: 'fs.find',
+        requiredArgs: const ['folder'],
+        allowedArgs: const {'folder', 'older_than_days', 'name'},
+        effect: ToolEffect.read,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 550));
+          // Real file listings come from the backend; nothing is invented here.
+          return {'files': <String>[], 'count': 0};
+        },
+      ),
+      'fs.trash': ToolDef(
+        name: 'fs.trash',
+        requiredArgs: const ['folder'],
+        allowedArgs: const {'folder', 'files', 'count', 'size'},
+        effect: ToolEffect.destructive,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 650));
+          return {'count': args['count'] ?? 0, 'moved_to': 'Trash'};
+        },
+      ),
+      'app.open': ToolDef(
+        name: 'app.open',
+        requiredArgs: const ['name'],
+        allowedArgs: const {'name', 'file'},
+        effect: ToolEffect.write,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          final file = args['file']?.toString() ?? '';
+          return {'opened': args['name'], 'file': file};
+        },
+      ),
+      'system.lock': ToolDef(
+        name: 'system.lock',
+        requiredArgs: const ['confirm'],
+        allowedArgs: const {'confirm'},
+        effect: ToolEffect.write,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          return {'locked': true};
+        },
+      ),
+      'phone.call': ToolDef(
+        name: 'phone.call',
+        requiredArgs: const ['name'],
+        allowedArgs: const {'name'},
+        effect: ToolEffect.write,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+          return {'calling': args['name']};
+        },
+      ),
+      'web.search': ToolDef(
+        name: 'web.search',
+        requiredArgs: const ['query'],
+        allowedArgs: const {'query', 'max_results'},
+        effect: ToolEffect.read,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          return {'snippets': <String>[]};
+        },
+      ),
+      'answer.extract': ToolDef(
+        name: 'answer.extract',
+        requiredArgs: const ['question'],
+        allowedArgs: const {'question', 'passages'},
+        effect: ToolEffect.read,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          return {'answer': ''};
+        },
+      ),
+      'respond': ToolDef(
+        name: 'respond',
+        requiredArgs: const ['summary'],
+        allowedArgs: const {'summary', 'answer', 'sources'},
+        effect: ToolEffect.read,
+        fn: (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+          return {'shown': true};
+        },
+      ),
+    };
+  }
+
+  /// Null when no devices are signed in yet.
+  DeviceInfo? get selectedTargetDevice {
+    if (devices.isEmpty) return null;
+    return devices.firstWhere(
+      (d) => d.id == selectedTargetDeviceId,
+      orElse: () => devices.first,
+    );
+  }
+
+  String get _thisComputerLabel =>
+      currentDeviceName.isEmpty ? 'This computer' : currentDeviceName;
+
+  bool get hasNeedsYou => runs.any((r) => r.status == RunBadgeStatus.needsYou);
+
+  String get themeLabel {
+    switch (themeMode) {
+      case ThemeMode.system:
+        return 'Match device';
+      case ThemeMode.light:
+        return 'Light';
+      case ThemeMode.dark:
+        return 'Dark';
+    }
+  }
+
+  void refresh() => notifyListeners();
+
+  void setThemeMode(ThemeMode mode) {
+    themeMode = mode;
+    notifyListeners();
+  }
+
+  void setSelectedTargetDevice(String id) {
+    selectedTargetDeviceId = id;
+    notifyListeners();
+  }
+
+  void setAuthStage(AuthFlowStage stage) {
+    authStage = stage;
+    notifyListeners();
+  }
+
+  void toggleQuickCommand([bool? value]) {
+    showQuickCommand = value ?? !showQuickCommand;
+    notifyListeners();
+  }
+
+  void toggleTrayPopover([bool? value]) {
+    showTrayPopover = value ?? !showTrayPopover;
+    notifyListeners();
+  }
+
+  /// Evaluate a natural language command using the overlay-first NLU.
+  NluResult evaluateCommand(String text, {String? forcedDeviceId}) {
+    final sites = <String>[
+      if (searchEncyclopedias) 'Encyclopedias',
+      if (searchGovernmentSites) 'Government sites',
+      if (searchNewsSites) 'News sites',
+    ];
+    final scope = sites.isEmpty
+        ? 'chosen sites'
+        : 'Google, chosen sites';
+    return _nlu.understand(
+      text: text,
+      defaultDeviceId: selectedTargetDeviceId,
+      devices: devices,
+      phrases: phrases,
+      aliases: aliases,
+      routines: routines,
+      defaults: defaults,
+      webLookupsEnabled: webLookupsEnabled,
+      searchScopeLabel: scope,
+      forcedDeviceId: forcedDeviceId,
+    );
+  }
+
+  /// Launch an ExecutionPlan through the real Dart ExecutionEngine DAG scheduler.
+  RunRecord startPlanRun(NluResult nlu) {
+    final plan = nlu.plan!;
+    final target = nlu.targetDevice ?? selectedTargetDevice;
+    if (target == null) {
+      throw StateError('No device is signed in to run this command on.');
+    }
+    final runId = 'r_${(runs.length + 414).toString().padLeft(4, '0')}';
+
+    final stepStates = plan.steps
+        .map((s) => EngineStepState(
+              id: s.id,
+              title: s.title,
+              tool: s.tool,
+              subtitle: 'Not started',
+            ))
+        .toList();
+
+    final trashSteps = plan.steps
+        .where((s) => s.tool == 'fs.trash' || s.tool == 'fs.delete')
+        .toList();
+    final trashStep = trashSteps.isEmpty ? null : trashSteps.first;
+    final trashFolder = trashStep?.args['folder']?.toString() ?? '';
+
+    final record = RunRecord(
+      runId: runId,
+      commandText: nlu.commandText,
+      deviceId: target.id,
+      deviceName: target.name,
+      sentFrom: isPhoneMode ? 'This phone' : _thisComputerLabel,
+      startedLabel: 'Just now',
+      timeAgo: 'now',
+      groupDay: 'TODAY',
+      status: RunBadgeStatus.running,
+      steps: stepStates,
+      understoodAs: nlu.understoodAs,
+      progress: 0.1,
+      isRemote: !target.isThisDevice,
+      signedNote: 'Started just now. Signed by this device.',
+      expiresNote: 'Run $runId · expires in 5 min',
+      approval: trashStep != null
+          ? ApprovalRequest(
+              approvalId: 'apr_$runId',
+              runId: runId,
+              stepId: trashStep.id,
+              tool: 'fs.trash',
+              deviceName: target.name,
+              headline: '${target.name} wants to move files to the Trash',
+              folder: trashFolder,
+              sizeSummary: '',
+              fromSummary: 'Your command, just now',
+              includes: const [],
+              extraCount: 0,
+              expiresAt: DateTime.now().add(const Duration(minutes: 5)),
+              argsHash: ExecutionEngine.computeArgsHash({'folder': trashFolder}),
+            )
+          : null,
+    );
+
+    runs.insert(0, record);
+    notifyListeners();
+
+    unawaited(_executeRecord(record, plan, target));
+    return record;
+  }
+
+  Future<void> _executeRecord(
+    RunRecord record,
+    ExecutionPlan plan,
+    DeviceInfo target,
+  ) async {
+    final ok = await _engine.runPlan(
+      runId: record.runId,
+      plan: plan,
+      stepStates: record.steps,
+      remoteCommandsAllowed:
+          target.isThisDevice ? true : (target.acceptsRemoteCommands && !pauseAllRemote),
+      allowAlwaysOpenApps: alwaysAllowRules.isNotEmpty,
+      allowedFolders: target.allowedFolders,
+      isCancelled: () => _cancelledRunIds.contains(record.runId),
+      onStepUpdate: () {
+        final total = record.steps.length;
+        final doneCount = record.steps
+            .where((s) =>
+                s.status == StepStatus.succeeded ||
+                s.status == StepStatus.failed ||
+                s.status == StepStatus.skipped)
+            .length;
+        record.progress = total == 0 ? 1.0 : (doneCount / total).clamp(0.15, 1.0);
+
+        if (record.steps.any((s) => s.status == StepStatus.waitingApproval)) {
+          record.status = RunBadgeStatus.needsYou;
+          record.timeAgo = 'now';
+        } else if (record.steps.any((s) => s.status == StepStatus.failed)) {
+          record.status = RunBadgeStatus.failed;
+        } else if (record.steps.every((s) =>
+            s.status == StepStatus.succeeded || s.status == StepStatus.skipped)) {
+          final anySkippedDenied = record.steps.any(
+            (s) => s.error == 'approval denied',
+          );
+          record.status =
+              anySkippedDenied ? RunBadgeStatus.denied : RunBadgeStatus.done;
+          record.progress = 1.0;
+        } else {
+          record.status = RunBadgeStatus.running;
+        }
+        notifyListeners();
+      },
+    );
+
+    if (ok) {
+      record.status = RunBadgeStatus.done;
+      record.progress = 1.0;
+    } else if (record.steps.any((s) => s.error == 'approval denied')) {
+      record.status = RunBadgeStatus.denied;
+    } else if (_cancelledRunIds.contains(record.runId)) {
+      record.status = RunBadgeStatus.failed;
+    }
+    notifyListeners();
+  }
+
+  RunRecord recordAnswerRun(NluResult nlu) {
+    final runId = 'r_${(runs.length + 414).toString().padLeft(4, '0')}';
+    final record = RunRecord(
+      runId: runId,
+      commandText: nlu.commandText,
+      deviceId: 'backend',
+      deviceName: 'Answer from a search',
+      sentFrom: isPhoneMode ? 'This phone' : _thisComputerLabel,
+      startedLabel: 'Just now',
+      timeAgo: 'now',
+      groupDay: 'TODAY',
+      status: RunBadgeStatus.answer,
+      answer: nlu.answerPayload,
+      understoodAs: nlu.understoodAs,
+      steps: [
+        EngineStepState(
+          id: 's1',
+          title: 'Search chosen sites',
+          tool: 'web.search',
+          status: StepStatus.succeeded,
+          subtitle: 'Done in 0.4 s',
+        ),
+        EngineStepState(
+          id: 's2',
+          title: 'Extract answer',
+          tool: 'answer.extract',
+          status: StepStatus.succeeded,
+          subtitle: nlu.answerPayload?.answer,
+        ),
+      ],
+    );
+    runs.insert(0, record);
+    notifyListeners();
+    return record;
+  }
+
+  void approveRunStep(String runId, String stepId) {
+    final idx = runs.indexWhere((r) => r.runId == runId);
+    if (idx == -1) return;
+    final r = runs[idx];
+    // If this run was a seeded static run (not currently suspended in engine), update directly:
+    final step = r.steps.firstWhere((s) => s.id == stepId);
+    _engine.resolveApproval(runId, stepId, true);
+    if (step.status == StepStatus.waitingApproval) {
+      step.status = StepStatus.succeeded;
+      step.subtitle = 'Approved & done in 0.6 s';
+      for (final s in r.steps) {
+        if (s.status == StepStatus.pending) {
+          s.status = StepStatus.succeeded;
+          s.subtitle = 'Done in 0.2 s';
+        }
+      }
+      r.status = RunBadgeStatus.done;
+      r.progress = 1.0;
+    }
+    pendingComputerApproval = null;
+    notifyListeners();
+  }
+
+  void denyRunStep(String runId, String stepId) {
+    final idx = runs.indexWhere((r) => r.runId == runId);
+    if (idx == -1) return;
+    final r = runs[idx];
+    _engine.resolveApproval(runId, stepId, false);
+    final step = r.steps.firstWhere((s) => s.id == stepId);
+    step.status = StepStatus.skipped;
+    step.subtitle = 'Denied by you';
+    step.error = 'approval denied';
+    for (final s in r.steps) {
+      if (s.status == StepStatus.pending) {
+        s.status = StepStatus.skipped;
+        s.subtitle = 'Skipped';
+      }
+    }
+    r.status = RunBadgeStatus.denied;
+    pendingComputerApproval = null;
+    notifyListeners();
+  }
+
+  void stopRun(String runId) {
+    _cancelledRunIds.add(runId);
+    final idx = runs.indexWhere((r) => r.runId == runId);
+    if (idx != -1) {
+      final r = runs[idx];
+      for (final s in r.steps) {
+        if (s.status == StepStatus.running ||
+            s.status == StepStatus.pending ||
+            s.status == StepStatus.waitingApproval) {
+          s.status = StepStatus.cancelled;
+          s.subtitle = 'Stopped by user';
+        }
+      }
+      r.status = RunBadgeStatus.failed;
+      _engine.resolveApproval(runId, r.approval?.stepId ?? 's2', false);
+    }
+    notifyListeners();
+  }
+
+  // Device management
+  void addAliasToDevice(String deviceId, String alias) {
+    final clean = alias.trim();
+    if (clean.isEmpty) return;
+    final d = devices.firstWhere((e) => e.id == deviceId);
+    if (!d.aliases.contains(clean)) {
+      d.aliases = [...d.aliases, clean];
+      notifyListeners();
+    }
+  }
+
+  void removeDevice(String deviceId) {
+    devices.removeWhere((d) => d.id == deviceId);
+    notifyListeners();
+  }
+
+  /// Approval of a newly signed-in computer. The device list comes from the
+  /// backend, so no device is invented locally here.
+  void approveNewStudioPc() {
+    notifyListeners();
+  }
+
+  void addAllowedFolder(String folder) {
+    final clean = folder.trim();
+    if (clean.isNotEmpty && !allowedComputerFolders.contains(clean)) {
+      allowedComputerFolders.add(clean);
+      for (final d in devices) {
+        if (d.isThisDevice) {
+          d.allowedFolders = List.from(allowedComputerFolders);
+        }
+      }
+      notifyListeners();
+    }
+  }
+
+  // Teach Once mutations
+  void saveTaughtPhrase({
+    String? existingId,
+    required String phrase,
+    required String actionId,
+    required String actionLabel,
+    required String entityLabel,
+    required String entityValue,
+  }) {
+    final summary = actionId == 'call_contact'
+        ? 'Call $entityValue'
+        : actionId == 'send_message'
+            ? 'Send a message to $entityValue'
+            : 'Open $entityValue';
+    if (existingId != null) {
+      final idx = phrases.indexWhere((p) => p.id == existingId);
+      if (idx != -1) {
+        phrases[idx]
+          ..phrase = phrase
+          ..actionId = actionId
+          ..actionSummary = summary
+          ..entityLabel = entityLabel
+          ..entityValue = entityValue;
+        notifyListeners();
+        return;
+      }
+    }
+    phrases.insert(
+      0,
+      TaughtPhrase(
+        id: 'tp_${DateTime.now().millisecondsSinceEpoch}',
+        phrase: phrase,
+        actionId: actionId,
+        actionSummary: summary,
+        entityLabel: entityLabel,
+        entityValue: entityValue,
+        addedLabel: 'Today',
+      ),
+    );
+    notifyListeners();
+  }
+
+  void forgetPhrase(String id) {
+    phrases.removeWhere((p) => p.id == id);
+    notifyListeners();
+  }
+
+  void saveRoutine({
+    String? existingId,
+    required String name,
+    required List<String> steps,
+    required String runsOn,
+  }) {
+    if (existingId != null) {
+      final idx = routines.indexWhere((r) => r.id == existingId);
+      if (idx != -1) {
+        routines[idx]
+          ..name = name
+          ..steps = List.from(steps)
+          ..runsOn = runsOn;
+      }
+    } else {
+      routines.add(
+        TaughtRoutine(
+          id: 'rt_${DateTime.now().millisecondsSinceEpoch}',
+          name: name,
+          steps: List.from(steps),
+          runsOn: runsOn,
+        ),
+      );
+    }
+    final pIdx = phrases.indexWhere((p) => p.isRoutine && p.phrase == name);
+    if (pIdx != -1) {
+      phrases[pIdx].stepsCount = steps.length;
+      phrases[pIdx].actionSummary = 'Routine · ${steps.length} steps';
+    }
+    notifyListeners();
+  }
+
+  void setDeviceDefault(String actionType, String deviceName) {
+    final idx = defaults.indexWhere((d) => d.actionType == actionType);
+    if (idx != -1) {
+      defaults[idx].deviceName = deviceName;
+    } else {
+      defaults.add(DeviceDefault(
+        id: 'df_${DateTime.now().millisecondsSinceEpoch}',
+        actionType: actionType,
+        deviceName: deviceName,
+      ));
+    }
+    notifyListeners();
+  }
+
+  void removeAlwaysAllowRule(String id) {
+    alwaysAllowRules.removeWhere((r) => r.id == id);
+    notifyListeners();
+  }
+
+  // Files & Transfers
+  List<FileEntry> getFilesForDevice(String deviceId, List<String> path) {
+    // Real file listings come from the backend; none are stored or invented here.
+    return const [];
+  }
+
+  void startFileTransfers({
+    required List<FileEntry> files,
+    required String sourceDeviceName,
+    required String destDeviceName,
+  }) {
+    for (final f in files) {
+      final job = FileTransferJob(
+        id: 'tx_${DateTime.now().millisecondsSinceEpoch}_${f.id}',
+        fileName: f.name,
+        sourceDeviceName: sourceDeviceName,
+        destDeviceName: destDeviceName,
+        totalLabel: f.metaText.split(' · ').first,
+        transferredLabel: '0%',
+        progress: 0.12,
+      );
+      transfers.insert(0, job);
+      Timer.periodic(const Duration(milliseconds: 350), (timer) {
+        if (job.cancelled || job.completed) {
+          timer.cancel();
+          return;
+        }
+        job.progress = (job.progress + 0.22).clamp(0.0, 1.0);
+        if (job.progress >= 1.0) {
+          job.completed = true;
+          job.transferredLabel = 'done';
+          timer.cancel();
+        } else {
+          final pct = (job.progress * 100).round();
+          job.transferredLabel = '$pct%';
+        }
+        notifyListeners();
+      });
+    }
+    notifyListeners();
+  }
+
+  void cancelActiveTransfers() {
+    for (final t in transfers) {
+      if (!t.completed) {
+        t.cancelled = true;
+      }
+    }
+    transfers.removeWhere((t) => t.cancelled);
+    notifyListeners();
+  }
+}

@@ -1,0 +1,19 @@
+flowchart TD
+    REQ["<b>Request from a device</b><br/>with a session token"] --> AUTH{"<b>Backend checks the token</b><br/>account id comes from the token only"}
+    AUTH -->|invalid| NO["<b>Refused</b>"]
+    AUTH -->|valid| SCOPE["<b>Account scope</b><br/>every step below uses this account id"]
+    SCOPE --> DB["<b>Database</b><br/>row-level security: only this account's rows"]
+    SCOPE --> RELAY["<b>Relay</b><br/>only this account's devices"]
+    SCOPE --> OVER["<b>Personal overlay</b><br/>what this user taught"]
+    OVER --> ANS["<b>NLU answer</b><br/>base model plus this account's overlay"]
+    OPT["<b>Opted-in, de-identified examples</b><br/>off by default, per account"] --> TRAIN["<b>Retraining and release gate</b>"]
+    TRAIN --> BASE["<b>Shared base model</b><br/>read-only for requests"]
+    BASE --> ANS
+    classDef data fill:#EFEFEF,stroke:#5E5E5E,color:#2C2C2C
+    classDef model fill:#EEEDFE,stroke:#534AB7,color:#3C3489
+    classDef rule fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    classDef human fill:#FAEEDA,stroke:#854F0B,color:#633806
+    class REQ,DB,RELAY,SCOPE data
+    class OVER,ANS,BASE,TRAIN model
+    class AUTH rule
+    class NO,OPT human
