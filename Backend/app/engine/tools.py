@@ -17,7 +17,6 @@ class ToolContext:
     account_id: str
     workspace_root: Path
     search_key: str | None = None
-    search_cx: str | None = None
     search_budget: Callable[[], None] = lambda: None  # raises when the daily search limit is reached
 
 

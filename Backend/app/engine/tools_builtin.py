@@ -19,7 +19,9 @@ from .tools import Tool, ToolContext, ToolRegistry
 MAX_WRITE_BYTES = 1024 * 1024
 MAX_READ_BYTES = 64 * 1024
 MAX_HTTP_BYTES = 256 * 1024
-CSE_URL = "https://customsearch.googleapis.com/customsearch/v1"
+SERPAPI_URL = "https://serpapi.com/search.json"
+# Tests replace this with an httpx.MockTransport so they never reach the network.
+_TRANSPORT: httpx.BaseTransport | None = None
 
 
 def _confine(root: Path, rel: object) -> Path:
@@ -124,35 +126,39 @@ async def http_get(ctx: ToolContext, url: str, max_bytes: int = MAX_HTTP_BYTES) 
 
 
 async def web_search(ctx: ToolContext, query: str, max_results: int = 5) -> dict:
-    if not ctx.search_key or not ctx.search_cx:
+    if not ctx.search_key:
         raise NotConfigured("web search is not configured on this server")
     text = query.strip()
     if not text or len(text) > 200:
         raise PermanentError("query must be 1 to 200 characters")
     ctx.search_budget()  # raises PermanentError when the daily limit is used up
-    params = {"key": ctx.search_key, "cx": ctx.search_cx, "q": text, "num": max(1, min(10, int(max_results)))}
+    count = max(1, min(10, int(max_results)))
+    # The key is sent as a query parameter; error text below never echoes it.
+    params = {"engine": "google", "q": text, "num": count, "api_key": ctx.search_key}
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(CSE_URL, params=params)
+        async with httpx.AsyncClient(timeout=10.0, transport=_TRANSPORT) as client:
+            resp = await client.get(SERPAPI_URL, params=params)
     except httpx.TimeoutException as exc:
         raise TransientError("search timed out") from exc
     except httpx.HTTPError as exc:
         raise TransientError(f"search network error: {type(exc).__name__}") from exc
-    if resp.status_code in (403, 429):
-        raise PermanentError("search quota or access error (not retried)")
+    if resp.status_code in (401, 403, 429):
+        raise PermanentError(f"search access or quota error {resp.status_code} (not retried)")
     if resp.status_code >= 500:
         raise TransientError(f"search server error {resp.status_code}")
     if resp.status_code != 200:
         raise PermanentError(f"search error {resp.status_code}")
     payload = resp.json()
+    if payload.get("error"):
+        raise PermanentError("search provider returned an error (not retried)")
     results = [
         {"title": item.get("title", ""), "url": item.get("link", ""), "snippet": item.get("snippet", "")}
-        for item in payload.get("items", [])
+        for item in (payload.get("organic_results") or [])[:count]
     ]
-    total = int((payload.get("searchInformation") or {}).get("totalResults", 0) or 0)
+    total = int((payload.get("search_information") or {}).get("total_results", 0) or 0)
     return {
-        "provider": "google",
-        "backend": "cse",
+        "provider": "serpapi",
+        "engine": "google",
         "results": results,
         "total_estimate": total,
         "retrieved_at": datetime.now(timezone.utc).isoformat(),

@@ -22,8 +22,7 @@ class Settings:
     approval_ttl_s: float = 300.0      # an approval nobody answers expires (denial)
     signin_max_failures: int = 5       # failed sign-ins allowed inside the window
     signin_window_s: float = 900.0
-    google_cse_key: str | None = None
-    google_cse_cx: str | None = None
+    serpapi_key: str | None = None      # SerpAPI key, used by the web.search tool
     database_url: str | None = None    # PostgreSQL URL; None means SQLite at db_path
     database_schema: str | None = None  # tests only: isolates each test's PostgreSQL tables
     policy_path: Path = BACKEND_DIR / "app" / "policy_rules.json"
@@ -64,7 +63,6 @@ def load_settings(data_dir: str | os.PathLike | None = None) -> Settings:
     return Settings(
         data_dir=root,
         db_path=root / "mindsync.db",
-        google_cse_key=os.environ.get("MINDSYNC_GOOGLE_CSE_KEY") or None,
-        google_cse_cx=os.environ.get("MINDSYNC_GOOGLE_CSE_CX") or None,
+        serpapi_key=os.environ.get("MINDSYNC_SERPAPI_KEY") or None,
         database_url=os.environ.get("DATABASE_URL") or None,
     )

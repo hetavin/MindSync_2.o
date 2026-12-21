@@ -65,8 +65,7 @@ class RunEnv:
         return ToolContext(
             account_id=self.account_id,
             workspace_root=self.workspace_root,
-            search_key=self.settings.google_cse_key,
-            search_cx=self.settings.google_cse_cx,
+            search_key=self.settings.serpapi_key,
             search_budget=self.search_budget,
         )
 
