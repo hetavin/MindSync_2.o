@@ -5,6 +5,7 @@ import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
 import '../widgets/mindsync_widgets.dart';
 import 'files_screen.dart';
+import 'remote_files_screen.dart';
 
 class DevicesScreen extends StatefulWidget {
   const DevicesScreen({
@@ -140,7 +141,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       if (!d.online) {
                         openFlow<void>(context, (_) => FilesOfflineScreen( store: store, device: d, ));
                       } else {
-                        openFlow<void>(context, (_) => BrowseFilesScreen( store: store, deviceId: d.id, ));
+                        openFlow<void>(context, (_) => RemoteFilesScreen(store: store, deviceId: d.id));
                       }
                     },
                   ),
@@ -809,7 +810,7 @@ class DeviceDetailBody extends StatelessWidget {
                 subtitle: Text(device.allowedFolders.join(', ')),
                 trailing: Icon(Icons.chevron_right_rounded, color: c.secondaryLabel),
                 onTap: () {
-                  openFlow<void>(context, (_) => device.online ? BrowseFilesScreen(store: store, deviceId: device.id) : FilesOfflineScreen(store: store, device: device));
+                  openFlow<void>(context, (_) => device.online ? RemoteFilesScreen(store: store, deviceId: device.id) : FilesOfflineScreen(store: store, device: device));
                 },
               ),
               Divider(height: 1, color: c.divider),

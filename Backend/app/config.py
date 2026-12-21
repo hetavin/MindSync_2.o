@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+APP_PLATFORMS = ("windows", "macos", "linux", "android", "ios")
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ class Settings:
     database_url: str | None = None    # PostgreSQL URL; None means SQLite at db_path
     database_schema: str | None = None  # tests only: isolates each test's PostgreSQL tables
     policy_path: Path = BACKEND_DIR / "app" / "policy_rules.json"
+    app_latest: dict[str, str] = field(default_factory=dict)    # newest released version per platform
+    app_download: dict[str, str] = field(default_factory=dict)  # where to download it, per platform
 
     @property
     def workspaces_dir(self) -> Path:
@@ -84,4 +87,6 @@ def load_settings(data_dir: str | os.PathLike | None = None) -> Settings:
         brevo_api_key=os.environ.get("BREVO_API_KEY") or None,
         email_from=os.environ.get("EMAIL_FROM") or None,
         database_url=os.environ.get("DATABASE_URL") or None,
+        app_latest={p: v for p in APP_PLATFORMS if (v := os.environ.get(f"MINDSYNC_APP_LATEST_{p.upper()}"))},
+        app_download={p: v for p in APP_PLATFORMS if (v := os.environ.get(f"MINDSYNC_APP_URL_{p.upper()}"))},
     )

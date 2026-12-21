@@ -92,5 +92,10 @@ class DeviceIn(_Strict):
     public_key: str | None = Field(default=None, max_length=512)
 
 
+class FilesRequestIn(_Strict):
+    op: Literal["drives", "list"]
+    path: str = Field(default="", max_length=1024)  # empty for "drives"; a folder path for "list"
+
+
 class DeviceApproveIn(_Strict):
     approver_device_id: str = Field(min_length=1, max_length=64)

@@ -1,3 +1,4 @@
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'screens/main_shell.dart';
 import 'state/mind_sync_store.dart';
@@ -26,7 +27,9 @@ class _MindSyncAppState extends State<MindSyncApp> {
       _store = widget.store!;
     } else {
       // Restores a saved session in the background; the welcome screen shows until it finishes.
-      _store = MindSyncStore()..restoreSession();
+      _store = MindSyncStore(runRemoteAgent: Platform.isWindows)
+        ..restoreSession()
+        ..checkForUpdate();
     }
   }
 

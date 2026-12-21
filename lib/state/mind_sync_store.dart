@@ -6,6 +6,10 @@ import '../engine/execution_engine.dart';
 import '../engine/mind_sync_nlu.dart';
 import '../engine/models.dart';
 import '../services/mindsync_api.dart';
+import '../config/app_version.dart';
+import '../services/app_update.dart';
+import '../services/remote_agent.dart';
+import '../services/remote_files.dart';
 
 enum AuthFlowStage {
   restoring,
@@ -20,9 +24,23 @@ enum AuthFlowStage {
 }
 
 class MindSyncStore extends ChangeNotifier {
-  MindSyncStore({MindSyncApi? api}) : api = api ?? MindSyncApi() {
+  MindSyncStore({MindSyncApi? api, bool runRemoteAgent = false})
+      : api = api ?? MindSyncApi() {
     _engine = ExecutionEngine(registry: _buildToolRegistry());
+    // Only a computer answers file requests. Phones and tests leave this off.
+    _remoteAgent = runRemoteAgent
+        ? RemoteAgent(
+            baseUrl: this.api.baseUrl,
+            files: RemoteFiles(
+              sharedFolders: () => allowedComputerFolders,
+              paused: () => pauseAllRemote,
+            ),
+          )
+        : null;
   }
+
+  /// Keeps this computer connected for file requests. Null on phones and in tests.
+  RemoteAgent? _remoteAgent;
 
   late final ExecutionEngine _engine;
   final MindSyncNlu _nlu = MindSyncNlu();
@@ -40,6 +58,8 @@ class MindSyncStore extends ChangeNotifier {
 
   /// Set after sign-in. Sent as the bearer token on account requests.
   String? sessionToken;
+  /// Set when the server has a newer build than this one. Settings shows it.
+  AppUpdate? availableUpdate;
   /// Shown on the welcome screen when the saved session could not be restored.
   String? authNotice;
 
@@ -165,6 +185,7 @@ class MindSyncStore extends ChangeNotifier {
     final token = sessionToken;
     // The screen changes first, so a slow or failed server call never keeps the user signed in.
     sessionToken = null;
+    _remoteAgent?.stop();
     devices.clear();
     pendingDevices = [];
     _pendingPassword = '';
@@ -659,6 +680,30 @@ class MindSyncStore extends ChangeNotifier {
     await syncDevices();
   }
 
+  /// Asks the server for the newest build. Quiet on failure: a missing notice is better than an error.
+  Future<void> checkForUpdate() async {
+    try {
+      final latest = await api.checkAppUpdate(updatePlatformName());
+      availableUpdate =
+          (latest != null && isNewerVersion(latest.version, kAppVersion)) ? latest : null;
+    } catch (_) {
+      availableUpdate = null;
+    }
+    notifyListeners();
+  }
+
+  /// Lists the drives of a computer on this account ([op] "drives") or one folder on it.
+  /// Errors come back as ApiException with the reason to show.
+  Future<Map<String, dynamic>> remoteFiles({
+    required String deviceId,
+    required String op,
+    String path = '',
+  }) async {
+    final token = sessionToken;
+    if (token == null) throw ApiException(401, 'Sign in again to browse files.');
+    return api.deviceFiles(token: token, deviceId: deviceId, op: op, path: path);
+  }
+
   /// Registers this install on the account if needed, then loads every device on the account.
   /// Errors are not shown here: the list stays as it was and the next sign-in or screen open tries again.
   Future<void> syncDevices() async {
@@ -681,6 +726,10 @@ class MindSyncStore extends ChangeNotifier {
         remote = await api.listDevices(token);
       }
       _applyRemoteDevices(remote, myId);
+      final mine = remote.where((d) => d.id == myId && d.status == 'active');
+      if (mine.isNotEmpty && mine.first.roles.contains('target')) {
+        _remoteAgent?.start(token, myId);
+      }
     } catch (_) {
       // Keep the list as it was.
     }
@@ -718,8 +767,8 @@ class MindSyncStore extends ChangeNotifier {
           name: d.name,
           platformLabel: _platformLabel(d.platform),
           kind: _deviceKindFor(d.platform),
-          online: true,
-          lastSeen: mine ? 'This device' : 'Signed in',
+          online: d.online || mine,
+          lastSeen: mine ? 'This device' : (d.online ? 'Online' : 'Offline'),
           isThisDevice: mine,
           acceptsRemoteCommands: mine || (old?.acceptsRemoteCommands ?? false),
           aliases: old?.aliases ?? const [],

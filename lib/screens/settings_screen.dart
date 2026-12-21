@@ -4,6 +4,7 @@ import '../widgets/flow_popup.dart';
 import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
 import '../widgets/mindsync_widgets.dart';
+import '../widgets/update_notice_card.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.store});
@@ -53,6 +54,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 16),
+          UpdateNoticeCard(store: store),
           MindSyncCard(
             onTap: () => _pushSubpage(context, _PhoneAccountPage(store: store)),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -226,6 +228,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 18),
+          UpdateNoticeCard(store: store),
           Expanded(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,

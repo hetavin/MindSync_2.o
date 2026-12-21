@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from . import security
@@ -22,7 +22,9 @@ from .engine.runner import RunEnv
 from .engine.tools import ToolRegistry
 from .engine.tools_builtin import default_registry
 from .mailer import EmailError, Mailer, build_mailer, sign_in_code_email
+from .relay import NotOnline, Relay, RelayTimeout
 from .schemas import (
+    FilesRequestIn,
     AllowedDomainsIn,
     DecisionIn,
     DeviceApproveIn,
@@ -36,6 +38,8 @@ from .schemas import (
     ValidateIn,
 )
 from .store import Store
+
+RELAY_TIMEOUT_S = 20.0  # how long a phone waits for a computer to answer
 
 
 @dataclass(frozen=True)
@@ -87,17 +91,26 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
     async def _limited(_: Request, exc: RateLimited):
         return JSONResponse(status_code=429, content={"detail": str(exc)})
 
+    relay = Relay()
+
+    def account_for_token(token: str | None) -> Account | None:
+        if not token:
+            return None
+        session = store.session(security.sha256_hex(token.strip()))
+        if session is None or session["expires_at"] < time.time():
+            return None
+        acc = store.account(session["account_id"])
+        if acc is None:
+            return None
+        return Account(acc["id"], acc["email"], tuple(acc["allowed_domains"]))
+
     def current_account(authorization: str | None = Header(default=None)) -> Account:
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(401, "sign in required")
-        token = authorization[len("Bearer "):].strip()
-        session = store.session(security.sha256_hex(token))
-        if session is None or session["expires_at"] < time.time():
-            raise HTTPException(401, "session expired or invalid")
-        acc = store.account(session["account_id"])
+        acc = account_for_token(authorization[len("Bearer "):])
         if acc is None:
             raise HTTPException(401, "session expired or invalid")
-        return Account(acc["id"], acc["email"], tuple(acc["allowed_domains"]))
+        return acc
 
     def make_env(acc: Account) -> RunEnv:
         day = today_utc()
@@ -173,6 +186,16 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
     @app.get("/v1/health")
     def health():
         return {"status": "ok"}
+
+    @app.get("/v1/app/update")
+    def app_update(platform: str = Query(min_length=1, max_length=16)):
+        # Public: installed apps ask this before they sign in, to show that a newer build exists.
+        key = platform.lower()
+        return {
+            "platform": key,
+            "latest": settings.app_latest.get(key),
+            "download_url": settings.app_download.get(key),
+        }
 
     def email_code_hash(account_id: str, code: str) -> str:
         return security.sha256_hex(f"{account_id}:{code}")
@@ -418,6 +441,7 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
     def device_view(d: dict) -> dict:
         return {
             "device_id": d["id"],
+            "online": relay.online(d["id"]),
             "name": d["name"],
             "platform": d["platform"],
             "roles": d["roles"],
@@ -440,6 +464,51 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
     @app.get("/v1/devices")
     def list_devices(acc: Account = Depends(current_account)):
         return [device_view(d) for d in store.devices(acc.id)]
+
+    @app.post("/v1/devices/{device_id}/files")
+    async def device_files(device_id: str, body: FilesRequestIn, acc: Account = Depends(current_account)):
+        """Lists drives or a folder on one of the account's computers, through its open connection."""
+        device = store.device(acc.id, device_id)
+        if device is None:
+            raise NotFound("device not found")
+        if device["status"] != "active":
+            raise HTTPException(409, "this computer is not approved yet")
+        if "target" not in device["roles"]:
+            raise HTTPException(409, "this device does not share files")
+        try:
+            reply = await relay.call(device_id, body.op, {"path": body.path}, RELAY_TIMEOUT_S)
+        except NotOnline:
+            raise HTTPException(409, "This computer is offline. Open MindSync on it and try again.")
+        except RelayTimeout:
+            raise HTTPException(504, "This computer did not answer in time. Try again.")
+        if not reply.get("ok"):
+            raise HTTPException(403, str(reply.get("error") or "This computer refused the request."))
+        result = reply.get("result")
+        return result if isinstance(result, dict) else {}
+
+    @app.websocket("/v1/relay")
+    async def relay_socket(websocket: WebSocket, device_id: str = Query(min_length=1, max_length=64)):
+        """The computer's end of the relay. It stays open while MindSync runs on that computer."""
+        header = websocket.headers.get("authorization") or ""
+        acc = account_for_token(header[len("Bearer "):] if header.startswith("Bearer ") else None)
+        device = store.device(acc.id, device_id) if acc else None
+        if device is None or device["status"] != "active" or "target" not in device["roles"]:
+            await websocket.close(code=4403)
+            return
+        await websocket.accept()
+        relay.attach(device_id, websocket)
+        try:
+            while True:
+                message = await websocket.receive_json()
+                if isinstance(message, dict):
+                    relay.deliver(device_id, message)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            # Bad frames or a broken connection: drop this connection; the computer reconnects.
+            pass
+        finally:
+            relay.detach(device_id, websocket)
 
     @app.post("/v1/devices/{device_id}/approve")
     def approve_device(device_id: str, body: DeviceApproveIn, acc: Account = Depends(current_account)):

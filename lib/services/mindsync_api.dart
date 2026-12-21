@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import '../services/app_update.dart';
 
 /// A failure the user can read. [statusCode] is 0 when the server was not reached.
 class ApiException implements Exception {
@@ -35,6 +36,7 @@ class RemoteDevice {
     required this.platform,
     required this.roles,
     required this.status,
+    this.online = false,
   });
 
   factory RemoteDevice.fromJson(Map<String, dynamic> json) => RemoteDevice(
@@ -43,6 +45,7 @@ class RemoteDevice {
         platform: json['platform'] as String? ?? '',
         roles: (json['roles'] as List<dynamic>? ?? const []).cast<String>(),
         status: json['status'] as String? ?? 'pending',
+        online: json['online'] as bool? ?? false,
       );
 
   final String id;
@@ -53,6 +56,8 @@ class RemoteDevice {
   final List<String> roles;
   /// active, or pending until an active device approves it.
   final String status;
+  /// True while the computer has MindSync open and connected.
+  final bool online;
 }
 
 /// Client for the MindSync backend.
@@ -106,6 +111,14 @@ class MindSyncApi {
     return token;
   }
 
+  /// The newest released build for [platform], or null when the server has none set.
+  Future<AppUpdate?> checkAppUpdate(String platform) async {
+    final data = await _get('/v1/app/update?platform=${Uri.encodeQueryComponent(platform)}');
+    final latest = data['latest'] as String?;
+    if (latest == null || latest.isEmpty) return null;
+    return AppUpdate(version: latest, downloadUrl: data['download_url'] as String?);
+  }
+
   /// Every device on the account, active and pending.
   Future<List<RemoteDevice>> listDevices(String token) async {
     final response = await _send(
@@ -150,6 +163,15 @@ class MindSyncApi {
     );
     return RemoteDevice.fromJson(data);
   }
+
+  /// Lists the drives of a computer ([op] "drives") or one folder on it ([op] "list" with [path]).
+  Future<Map<String, dynamic>> deviceFiles({
+    required String token,
+    required String deviceId,
+    required String op,
+    String path = '',
+  }) =>
+      _post('/v1/devices/$deviceId/files', {'op': op, 'path': path}, token: token);
 
   Future<void> removeDevice({required String token, required String deviceId}) async {
     final response = await _send(
