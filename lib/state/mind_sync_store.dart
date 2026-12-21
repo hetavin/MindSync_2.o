@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../engine/execution_engine.dart';
@@ -46,6 +47,8 @@ class MindSyncStore extends ChangeNotifier {
   String _pendingPassword = '';
 
   static const _tokenKey = 'mindsync.session_token';
+  /// The id the server gave this install. Kept so the install is not registered twice.
+  static const _deviceIdKey = 'mindsync.device_id';
   static const _emailKey = 'mindsync.session_email';
 
   Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
@@ -65,6 +68,7 @@ class MindSyncStore extends ChangeNotifier {
         userEmail = (me['email'] as String?) ?? prefs.getString(_emailKey) ?? '';
         authNotice = null;
         authStage = AuthFlowStage.authenticated;
+        await syncDevices();
       } on ApiException catch (e) {
         if (e.statusCode == 401) {
           await _clearSavedSession();
@@ -146,6 +150,7 @@ class MindSyncStore extends ChangeNotifier {
       _pendingPassword = '';
       authNotice = null;
       await _saveSession(token);
+      await syncDevices();
       notifyListeners();
       return null;
     } on ApiException catch (e) {
@@ -160,6 +165,8 @@ class MindSyncStore extends ChangeNotifier {
     final token = sessionToken;
     // The screen changes first, so a slow or failed server call never keeps the user signed in.
     sessionToken = null;
+    devices.clear();
+    pendingDevices = [];
     _pendingPassword = '';
     recoveryCode = '';
     authNotice = null;
@@ -222,6 +229,9 @@ class MindSyncStore extends ChangeNotifier {
 
   // Domain Collections
   final List<DeviceInfo> devices = [];
+  /// Devices on the account waiting for an active device to approve them.
+  /// They are not in [devices] until approved, so no command can target them.
+  List<RemoteDevice> pendingDevices = [];
   final List<RunRecord> runs = [];
   final List<FileTransferJob> transfers = [];
   final List<TaughtPhrase> phrases = [];
@@ -634,13 +644,127 @@ class MindSyncStore extends ChangeNotifier {
   void removeDevice(String deviceId) {
     devices.removeWhere((d) => d.id == deviceId);
     notifyListeners();
+    final token = sessionToken;
+    if (token != null) {
+      unawaited(_removeOnServer(token, deviceId));
+    }
   }
 
-  /// Approval of a newly signed-in computer. The device list comes from the
-  /// backend, so no device is invented locally here.
-  void approveNewStudioPc() {
+  Future<void> _removeOnServer(String token, String deviceId) async {
+    try {
+      await api.removeDevice(token: token, deviceId: deviceId);
+    } catch (_) {
+      // Bring back what the server still has, so the list matches it.
+    }
+    await syncDevices();
+  }
+
+  /// Registers this install on the account if needed, then loads every device on the account.
+  /// Errors are not shown here: the list stays as it was and the next sign-in or screen open tries again.
+  Future<void> syncDevices() async {
+    final token = sessionToken;
+    if (token == null) return;
+    try {
+      final prefs = await _prefs;
+      var myId = prefs.getString(_deviceIdKey);
+      var remote = await api.listDevices(token);
+      if (myId == null || !remote.any((d) => d.id == myId)) {
+        final phone = Platform.isAndroid || Platform.isIOS;
+        final mine = await api.registerDevice(
+          token: token,
+          name: _thisDeviceName(),
+          platform: _platformKey(),
+          roles: phone ? const ['controller'] : const ['controller', 'target'],
+        );
+        myId = mine.id;
+        await prefs.setString(_deviceIdKey, myId);
+        remote = await api.listDevices(token);
+      }
+      _applyRemoteDevices(remote, myId);
+    } catch (_) {
+      // Keep the list as it was.
+    }
     notifyListeners();
   }
+
+  /// Approves a waiting device. Only an active device of this account can do it.
+  /// Returns an error message to show, or null when it is approved.
+  Future<String?> approvePendingDevice(String deviceId) async {
+    final token = sessionToken;
+    final prefs = await _prefs;
+    final myId = prefs.getString(_deviceIdKey);
+    if (token == null || myId == null) return 'This computer is not signed in yet.';
+    try {
+      await api.approveDevice(token: token, deviceId: deviceId, approverDeviceId: myId);
+      await syncDevices();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
+  }
+
+  void _applyRemoteDevices(List<RemoteDevice> remote, String myId) {
+    final before = {for (final d in devices) d.id: d};
+    pendingDevices = remote.where((d) => d.status == 'pending').toList();
+    devices
+      ..clear()
+      ..addAll(remote.where((d) => d.status == 'active').map((d) {
+        final old = before[d.id];
+        final mine = d.id == myId;
+        return DeviceInfo(
+          id: d.id,
+          name: d.name,
+          platformLabel: _platformLabel(d.platform),
+          kind: _deviceKindFor(d.platform),
+          online: true,
+          lastSeen: mine ? 'This device' : 'Signed in',
+          isThisDevice: mine,
+          acceptsRemoteCommands: mine || (old?.acceptsRemoteCommands ?? false),
+          aliases: old?.aliases ?? const [],
+          allowedFolders: mine
+              ? List.from(allowedComputerFolders)
+              : (old?.allowedFolders ?? const ['Documents']),
+          openAppsPolicy: old?.openAppsPolicy ?? 'Allowed',
+          deleteFilesPolicy: old?.deleteFilesPolicy ?? 'Asks you',
+          canSeeFileNames: old?.canSeeFileNames ?? true,
+          canTakeFiles: old?.canTakeFiles ?? false,
+          canReceiveFiles: old?.canReceiveFiles ?? true,
+        );
+      }));
+  }
+
+  String _thisDeviceName() {
+    final name = currentDeviceName.trim().isNotEmpty
+        ? currentDeviceName.trim()
+        : (Platform.localHostname.trim().isNotEmpty ? Platform.localHostname.trim() : 'This device');
+    return name.length > 60 ? name.substring(0, 60) : name;
+  }
+
+  static String _platformKey() {
+    if (Platform.isWindows) return 'windows';
+    if (Platform.isMacOS) return 'macos';
+    if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
+    return 'linux';
+  }
+
+  static String _platformLabel(String platform) => switch (platform) {
+        'windows' => 'Windows',
+        'macos' => 'macOS',
+        'linux' => 'Linux',
+        'android' => 'Android',
+        'ios' => 'iPhone',
+        _ => 'Device',
+      };
+
+  static DeviceKind _deviceKindFor(String platform) => switch (platform) {
+        'android' || 'ios' => DeviceKind.phone,
+        'macos' => DeviceKind.macos,
+        'linux' => DeviceKind.linux,
+        _ => DeviceKind.windows,
+      };
 
   void addAllowedFolder(String folder) {
     final clean = folder.trim();

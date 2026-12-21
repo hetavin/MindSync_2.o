@@ -27,6 +27,34 @@ class SignUpResult {
   final List<String> recoveryCodes;
 }
 
+/// A device on the account, as the server reports it.
+class RemoteDevice {
+  const RemoteDevice({
+    required this.id,
+    required this.name,
+    required this.platform,
+    required this.roles,
+    required this.status,
+  });
+
+  factory RemoteDevice.fromJson(Map<String, dynamic> json) => RemoteDevice(
+        id: json['device_id'] as String? ?? '',
+        name: json['name'] as String? ?? 'Device',
+        platform: json['platform'] as String? ?? '',
+        roles: (json['roles'] as List<dynamic>? ?? const []).cast<String>(),
+        status: json['status'] as String? ?? 'pending',
+      );
+
+  final String id;
+  final String name;
+  /// windows, macos, linux, android or ios.
+  final String platform;
+  /// controller and/or target.
+  final List<String> roles;
+  /// active, or pending until an active device approves it.
+  final String status;
+}
+
 /// Client for the MindSync backend.
 ///
 /// The base URL comes from `--dart-define=MINDSYNC_API_URL=...` and defaults to
@@ -78,6 +106,61 @@ class MindSyncApi {
     return token;
   }
 
+  /// Every device on the account, active and pending.
+  Future<List<RemoteDevice>> listDevices(String token) async {
+    final response = await _send(
+      () => _client.get(
+        Uri.parse('$baseUrl/v1/devices'),
+        headers: {'Authorization': 'Bearer $token'},
+      ),
+    );
+    final data = _decodeAny(response);
+    if (data is! List) return const [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(RemoteDevice.fromJson)
+        .toList();
+  }
+
+  /// Adds this install to the account. The first device is active at once; later ones wait for approval.
+  Future<RemoteDevice> registerDevice({
+    required String token,
+    required String name,
+    required String platform,
+    required List<String> roles,
+  }) async {
+    final data = await _post(
+      '/v1/devices',
+      {'name': name, 'platform': platform, 'roles': roles},
+      token: token,
+    );
+    return RemoteDevice.fromJson(data);
+  }
+
+  /// Approves a pending device. [approverDeviceId] must be an active device of this account.
+  Future<RemoteDevice> approveDevice({
+    required String token,
+    required String deviceId,
+    required String approverDeviceId,
+  }) async {
+    final data = await _post(
+      '/v1/devices/$deviceId/approve',
+      {'approver_device_id': approverDeviceId},
+      token: token,
+    );
+    return RemoteDevice.fromJson(data);
+  }
+
+  Future<void> removeDevice({required String token, required String deviceId}) async {
+    final response = await _send(
+      () => _client.delete(
+        Uri.parse('$baseUrl/v1/devices/$deviceId'),
+        headers: {'Authorization': 'Bearer $token'},
+      ),
+    );
+    _decodeAny(response);
+  }
+
   Future<void> signOut(String token) async {
     await _post('/v1/auth/signout', const {}, token: token);
   }
@@ -127,17 +210,23 @@ class MindSyncApi {
   }
 
   Map<String, dynamic> _decode(http.Response response) {
-    var data = <String, dynamic>{};
+    final decoded = _decodeAny(response);
+    return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+  }
+
+  /// Returns the parsed JSON (a map or a list), or null when there is no body.
+  dynamic _decodeAny(http.Response response) {
+    dynamic data;
     if (response.body.isNotEmpty) {
       try {
-        final decoded = jsonDecode(response.body);
-        if (decoded is Map<String, dynamic>) data = decoded;
+        data = jsonDecode(response.body);
       } on FormatException {
         // Not JSON; the status code below decides the message.
       }
     }
     if (response.statusCode >= 200 && response.statusCode < 300) return data;
-    throw ApiException(response.statusCode, _messageFor(response.statusCode, data));
+    final errors = data is Map<String, dynamic> ? data : <String, dynamic>{};
+    throw ApiException(response.statusCode, _messageFor(response.statusCode, errors));
   }
 
   String _messageFor(int status, Map<String, dynamic> data) {

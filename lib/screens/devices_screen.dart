@@ -33,6 +33,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
     if (widget.initialSelectThisComputer) {
       _selectedDesktopDeviceId = null;
     }
+    // Load the account's devices from the server each time this screen opens.
+    widget.store.syncDevices();
   }
 
   @override
@@ -1469,9 +1471,19 @@ class ApproveNewDeviceScreen extends StatelessWidget {
 
   final MindSyncStore store;
 
+  static String _platformName(String platform) => switch (platform) {
+        'windows' => 'Windows',
+        'macos' => 'macOS',
+        'linux' => 'Linux',
+        'android' => 'Android',
+        'ios' => 'iPhone',
+        _ => 'Unknown',
+      };
+
   @override
   Widget build(BuildContext context) {
     final c = context.msColors;
+    final waiting = store.pendingDevices.isEmpty ? null : store.pendingDevices.first;
     return Scaffold(
       backgroundColor: c.scaffoldBg,
       body: SafeArea(
@@ -1504,11 +1516,14 @@ class ApproveNewDeviceScreen extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                     child: Column(
                       children: [
-                        const KeyValueRow(label: 'Name', value: 'Unknown'),
+                        KeyValueRow(label: 'Name', value: waiting?.name ?? 'Nothing waiting'),
                         Divider(height: 1, color: c.divider),
-                        const KeyValueRow(label: 'Platform', value: 'Unknown'),
+                        KeyValueRow(
+                          label: 'Platform',
+                          value: waiting == null ? '-' : _platformName(waiting.platform),
+                        ),
                         Divider(height: 1, color: c.divider),
-                        const KeyValueRow(label: 'Signed in', value: 'Unknown'),
+                        const KeyValueRow(label: 'Signed in', value: 'Waiting for approval'),
                         Divider(height: 1, color: c.divider),
                         KeyValueRow(label: 'Account', value: store.userEmail),
                       ],
@@ -1528,11 +1543,19 @@ class ApproveNewDeviceScreen extends StatelessWidget {
                   const Spacer(),
                   PrimaryButton(
                     icon: Icons.lock_outline_rounded,
-                    label: 'Unlock to approve',
-                    onPressed: () {
-                      store.approveNewStudioPc();
-                      closeFlow(context);
-                    },
+                    label: waiting == null ? 'Nothing to approve' : 'Approve this device',
+                    onPressed: waiting == null
+                        ? null
+                        : () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final error = await store.approvePendingDevice(waiting.id);
+                            if (!context.mounted) return;
+                            if (error != null) {
+                              messenger.showSnackBar(SnackBar(content: Text(error)));
+                              return;
+                            }
+                            closeFlow(context);
+                          },
                   ),
                   const SizedBox(height: 10),
                   DestructiveSoftButton(
