@@ -130,6 +130,85 @@ void main() {
     expect(store.devices.map((d) => d.name), containsAll(['Work PC', 'Pixel 8']));
   });
 
+  test('a phone still waiting for approval sees the active computer and itself as pending', () async {
+    final server = FakeDevicesServer([
+      {'device_id': 'dev-1', 'name': 'Work PC', 'platform': 'windows', 'roles': ['controller', 'target'], 'status': 'active', 'online': true},
+      {'device_id': 'dev-2', 'name': 'Android phone', 'platform': 'android', 'roles': ['controller'], 'status': 'pending'},
+    ]);
+    SharedPreferences.setMockInitialValues({
+      'mindsync.session_token': 'tok-1',
+      'mindsync.session_email': 'a@example.com',
+      'mindsync.device_id': 'dev-2',
+    });
+    final store = MindSyncStore(api: server.api);
+
+    await store.restoreSession();
+
+    expect(store.devices.map((d) => d.name), ['Work PC']);
+    expect(store.devices.single.online, isTrue);
+    expect(store.pendingDevices.map((d) => d.id), ['dev-2']);
+    expect(store.thisDeviceId, 'dev-2');
+    expect(store.devicesNotice, isNull);
+  });
+
+  test('a failed device list sets a notice the screens can show', () async {
+    SharedPreferences.setMockInitialValues({
+      'mindsync.session_token': 'tok-1',
+      'mindsync.session_email': 'a@example.com',
+    });
+    final store = MindSyncStore(
+      api: MindSyncApi(
+        baseUrl: 'https://example.test',
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/me') {
+            return http.Response('{"email":"a@example.com"}', 200);
+          }
+          if (request.url.path == '/v1/devices') {
+            return http.Response('{"detail":"database is busy"}', 500);
+          }
+          return http.Response('{}', 404);
+        }),
+      ),
+    );
+
+    await store.restoreSession();
+
+    expect(store.devicesNotice, contains('Could not load your devices'));
+    expect(store.devicesNotice, contains('database is busy'));
+  });
+
+  test('a device list pushed over the connection updates the screens without a request', () {
+    final store = MindSyncStore(
+      api: MindSyncApi(
+        baseUrl: 'https://example.test',
+        client: MockClient((request) async => http.Response('{}', 404)),
+      ),
+    )..thisDeviceId = 'dev-2';
+    var notified = 0;
+    store.addListener(() => notified++);
+
+    store.applyDeviceSnapshot([
+      {'device_id': 'dev-1', 'name': 'Work PC', 'platform': 'windows', 'roles': ['controller', 'target'], 'status': 'active', 'online': true},
+      {'device_id': 'dev-2', 'name': 'Phone', 'platform': 'android', 'roles': ['controller'], 'status': 'pending', 'online': true},
+    ]);
+
+    expect(store.devices.map((d) => d.name), ['Work PC']);
+    expect(store.devices.single.online, isTrue);
+    expect(store.pendingDevices.map((d) => d.id), ['dev-2']);
+    expect(notified, greaterThan(0));
+
+    // The server pushes again after the phone is approved.
+    store.applyDeviceSnapshot([
+      {'device_id': 'dev-1', 'name': 'Work PC', 'platform': 'windows', 'roles': ['controller', 'target'], 'status': 'active', 'online': true},
+      {'device_id': 'dev-2', 'name': 'Phone', 'platform': 'android', 'roles': ['controller'], 'status': 'active', 'online': false},
+    ]);
+
+    expect(store.devices.map((d) => d.name), containsAll(['Work PC', 'Phone']));
+    expect(store.pendingDevices, isEmpty);
+    // This device always shows as online to itself, even if the server reports otherwise.
+    expect(store.devices.firstWhere((d) => d.name == 'Phone').online, isTrue);
+  });
+
   test('when the server cannot be reached the list stays as it was', () async {
     final store = MindSyncStore(
       api: MindSyncApi(

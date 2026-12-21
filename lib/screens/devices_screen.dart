@@ -101,6 +101,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
             selectedIndex: _phoneSubTab,
             onChanged: (i) => setState(() => _phoneSubTab = i),
           ),
+          _PendingDevicesPanel(store: store),
           const SizedBox(height: 12),
           if (_phoneSubTab == 0) ...[
             Text(
@@ -283,6 +284,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
               ),
             ),
           const SizedBox(height: 18),
+          _PendingDevicesPanel(store: store),
           Expanded(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1570,6 +1572,108 @@ class ApproveNewDeviceScreen extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Devices waiting for approval, and a note when the list could not be loaded.
+/// A waiting device is not in the device list, so commands cannot reach it until it is approved.
+class _PendingDevicesPanel extends StatefulWidget {
+  const _PendingDevicesPanel({required this.store});
+
+  final MindSyncStore store;
+
+  @override
+  State<_PendingDevicesPanel> createState() => _PendingDevicesPanelState();
+}
+
+class _PendingDevicesPanelState extends State<_PendingDevicesPanel> {
+  String? _busyId;
+
+  Future<void> _approve(String id) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busyId = id);
+    final error = await widget.store.approvePendingDevice(id);
+    if (!mounted) return;
+    setState(() => _busyId = null);
+    if (error != null) {
+      messenger.showSnackBar(SnackBar(content: Text(error)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.msColors;
+    final store = widget.store;
+    final notice = store.devicesNotice;
+    final pending = store.pendingDevices;
+    if (notice == null && pending.isEmpty) return const SizedBox.shrink();
+    // Only an active device can approve another one.
+    final canApprove = store.devices.any((d) => d.isThisDevice);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (notice != null) ...[
+            MindSyncCard(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                notice,
+                style: TextStyle(fontSize: 13, color: c.label, height: 1.35),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          for (final d in pending) ...[
+            MindSyncCard(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        (d.platform == 'android' || d.platform == 'ios')
+                            ? Icons.smartphone_rounded
+                            : Icons.laptop_mac_rounded,
+                        color: c.blue,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          d.id == store.thisDeviceId ? '${d.name} (this device)' : d.name,
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: c.label),
+                        ),
+                      ),
+                      const StatusPill(
+                        text: 'Waiting',
+                        tone: StatusTone.orange,
+                        compact: true,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (canApprove && d.id != store.thisDeviceId)
+                    PrimaryButton(
+                      icon: Icons.check_circle_outline_rounded,
+                      label: _busyId == d.id ? 'Approving...' : 'Approve ${d.name}',
+                      onPressed: _busyId != null ? null : () => _approve(d.id),
+                    )
+                  else
+                    Text(
+                      d.id == store.thisDeviceId
+                          ? 'Ask a computer that is signed in to this account to approve this device.'
+                          : 'Approve it from this computer once it is connected.',
+                      style: TextStyle(fontSize: 13, color: c.secondaryLabel, height: 1.35),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+        ],
       ),
     );
   }

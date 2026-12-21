@@ -35,6 +35,7 @@ class MindSyncStore extends ChangeNotifier {
               sharedFolders: () => allowedComputerFolders,
               paused: () => pauseAllRemote,
             ),
+            onDevices: applyDeviceSnapshot,
           )
         : null;
   }
@@ -188,6 +189,8 @@ class MindSyncStore extends ChangeNotifier {
     _remoteAgent?.stop();
     devices.clear();
     pendingDevices = [];
+    thisDeviceId = null;
+    devicesNotice = null;
     _pendingPassword = '';
     recoveryCode = '';
     authNotice = null;
@@ -253,6 +256,10 @@ class MindSyncStore extends ChangeNotifier {
   /// Devices on the account waiting for an active device to approve them.
   /// They are not in [devices] until approved, so no command can target them.
   List<RemoteDevice> pendingDevices = [];
+  /// The id the server gave this install, once it has one.
+  String? thisDeviceId;
+  /// Shown on the devices screens when the list could not be loaded from the server.
+  String? devicesNotice;
   final List<RunRecord> runs = [];
   final List<FileTransferJob> transfers = [];
   final List<TaughtPhrase> phrases = [];
@@ -706,6 +713,17 @@ class MindSyncStore extends ChangeNotifier {
 
   /// Registers this install on the account if needed, then loads every device on the account.
   /// Errors are not shown here: the list stays as it was and the next sign-in or screen open tries again.
+  /// Applies a device list pushed by the server over the live connection.
+  void applyDeviceSnapshot(List<dynamic> raw) {
+    final remote = [
+      for (final item in raw)
+        if (item is Map<String, dynamic>) RemoteDevice.fromJson(item),
+    ];
+    _applyRemoteDevices(remote, thisDeviceId ?? '');
+    devicesNotice = null;
+    notifyListeners();
+  }
+
   Future<void> syncDevices() async {
     final token = sessionToken;
     if (token == null) return;
@@ -725,13 +743,15 @@ class MindSyncStore extends ChangeNotifier {
         await prefs.setString(_deviceIdKey, myId);
         remote = await api.listDevices(token);
       }
+      thisDeviceId = myId;
       _applyRemoteDevices(remote, myId);
-      final mine = remote.where((d) => d.id == myId && d.status == 'active');
-      if (mine.isNotEmpty && mine.first.roles.contains('target')) {
-        _remoteAgent?.start(token, myId);
-      }
+      devicesNotice = null;
+      // Every device keeps its connection open: the server shows it online and pushes device changes.
+      _remoteAgent?.start(token, myId);
+    } on ApiException catch (e) {
+      devicesNotice = 'Could not load your devices: ${e.message}';
     } catch (_) {
-      // Keep the list as it was.
+      devicesNotice = 'Could not load your devices. Check your internet connection.';
     }
     notifyListeners();
   }
@@ -785,10 +805,16 @@ class MindSyncStore extends ChangeNotifier {
   }
 
   String _thisDeviceName() {
-    final name = currentDeviceName.trim().isNotEmpty
-        ? currentDeviceName.trim()
-        : (Platform.localHostname.trim().isNotEmpty ? Platform.localHostname.trim() : 'This device');
-    return name.length > 60 ? name.substring(0, 60) : name;
+    if (currentDeviceName.trim().isNotEmpty) {
+      final name = currentDeviceName.trim();
+      return name.length > 60 ? name.substring(0, 60) : name;
+    }
+    // Phones report "localhost" as their host name, which says nothing useful.
+    if (Platform.isAndroid) return 'Android phone';
+    if (Platform.isIOS) return 'iPhone';
+    final host = Platform.localHostname.trim();
+    if (host.isEmpty) return 'This computer';
+    return host.length > 60 ? host.substring(0, 60) : host;
   }
 
   static String _platformKey() {

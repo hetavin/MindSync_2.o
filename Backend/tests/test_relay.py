@@ -23,7 +23,7 @@ class RelayTests(unittest.TestCase):
 
         async def scenario():
             socket = FakeSocket()
-            relay.attach("pc", socket)
+            relay.attach("pc", "acc", socket)
 
             async def computer():
                 while not socket.sent:
@@ -51,7 +51,7 @@ class RelayTests(unittest.TestCase):
         relay = Relay()
 
         async def scenario():
-            relay.attach("pc", FakeSocket())
+            relay.attach("pc", "acc", FakeSocket())
             await relay.call("pc", "drives", {}, timeout=0.05)
 
         with self.assertRaises(RelayTimeout):
@@ -62,7 +62,7 @@ class RelayTests(unittest.TestCase):
 
         async def scenario():
             socket = FakeSocket()
-            relay.attach("pc", socket)
+            relay.attach("pc", "acc", socket)
 
             async def impostor():
                 while not socket.sent:
@@ -79,12 +79,42 @@ class RelayTests(unittest.TestCase):
     def test_detach_only_removes_the_connection_that_is_leaving(self):
         relay = Relay()
         old, new = FakeSocket(), FakeSocket()
-        relay.attach("pc", old)
-        relay.attach("pc", new)  # a reconnect replaces the old connection
+        relay.attach("pc", "acc", old)
+        relay.attach("pc", "acc", new)  # a reconnect replaces the old connection
         relay.detach("pc", old)  # the old one closing late must not remove the new one
         self.assertTrue(relay.online("pc"))
         relay.detach("pc", new)
         self.assertFalse(relay.online("pc"))
+
+
+class PushTests(unittest.TestCase):
+    def test_a_push_reaches_only_devices_of_the_same_account(self):
+        relay = Relay()
+        mine_a, mine_b, theirs = FakeSocket(), FakeSocket(), FakeSocket()
+        relay.attach("a", "acc-1", mine_a)
+        relay.attach("b", "acc-1", mine_b)
+        relay.attach("c", "acc-2", theirs)
+
+        asyncio.run(relay.push("acc-1", {"type": "devices", "devices": []}))
+
+        self.assertEqual(mine_a.sent, [{"type": "devices", "devices": []}])
+        self.assertEqual(mine_b.sent, [{"type": "devices", "devices": []}])
+        self.assertEqual(theirs.sent, [])
+
+    def test_a_connection_that_fails_is_dropped_and_others_still_get_the_push(self):
+        class BrokenSocket(FakeSocket):
+            async def send_json(self, message):
+                raise OSError("gone")
+
+        relay = Relay()
+        broken, good = BrokenSocket(), FakeSocket()
+        relay.attach("a", "acc", broken)
+        relay.attach("b", "acc", good)
+
+        asyncio.run(relay.push("acc", {"type": "devices", "devices": []}))
+
+        self.assertFalse(relay.online("a"))
+        self.assertEqual(len(good.sent), 1)
 
 
 class FileEndpointTests(ApiTestCase):
@@ -143,13 +173,41 @@ class FileEndpointTests(ApiTestCase):
                                                headers={"Authorization": "Bearer nope"}):
                 pass
 
-    def test_a_phone_cannot_open_a_computer_socket(self):
+    def test_a_phone_can_open_its_connection_so_it_shows_online(self):
         acc = self.account()
         phone = self.register(acc["headers"], "Phone", ["controller"])
-        with self.assertRaises(WebSocketDisconnect):
-            with self.client.websocket_connect(f"/v1/relay?device_id={phone['device_id']}",
-                                               headers=acc["headers"]):
-                pass
+        with self.client.websocket_connect(f"/v1/relay?device_id={phone['device_id']}",
+                                           headers=acc["headers"]):
+            pass
+
+    def test_a_phone_is_still_refused_file_requests(self):
+        acc = self.account()
+        phone = self.register(acc["headers"], "Phone", ["controller"])
+        res = self.client.post(f"/v1/devices/{phone['device_id']}/files",
+                               headers=acc["headers"], json={"op": "drives"})
+        self.assertEqual(res.status_code, 409)
+
+    def test_a_pending_device_can_connect_to_learn_when_it_is_approved(self):
+        acc = self.account()
+        self.register(acc["headers"], "Owner PC", ["controller", "target"])
+        pending = self.register(acc["headers"], "Second PC", ["controller", "target"])
+        self.assertEqual(pending["status"], "pending")
+        with self.client.websocket_connect(f"/v1/relay?device_id={pending['device_id']}",
+                                           headers=acc["headers"]) as ws:
+            first = ws.receive_json()
+        self.assertEqual(first["type"], "devices")
+        self.assertEqual({d["status"] for d in first["devices"]}, {"active", "pending"})
+
+    def test_a_connection_is_sent_the_device_list_straight_away(self):
+        acc = self.account()
+        phone = self.register(acc["headers"], "Phone", ["controller"])
+        with self.client.websocket_connect(f"/v1/relay?device_id={phone['device_id']}",
+                                           headers=acc["headers"]) as ws:
+            message = ws.receive_json()
+        self.assertEqual(message["type"], "devices")
+        names = [d["name"] for d in message["devices"]]
+        self.assertIn("Phone", names)
+        self.assertTrue(all("online" in d for d in message["devices"]))
 
 
 if __name__ == "__main__":

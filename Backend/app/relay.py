@@ -1,8 +1,9 @@
-"""Carries requests from the phone to a computer over the computer's open WebSocket.
+"""The live connection for each device: file requests down to computers, and pushed
+device-list updates to every device on the account.
 
-The computer keeps one WebSocket open while MindSync runs on it. The phone's HTTP
-request is forwarded down that socket with an id, and the reply comes back with the
-same id. Everything runs on one event loop, so a plain future per request is enough.
+Each device keeps one WebSocket open while MindSync runs on it. A phone's HTTP file
+request is forwarded down a computer's socket with an id, and the reply comes back with
+the same id. Pushes go to every socket of the account. Everything runs on one event loop.
 """
 
 from __future__ import annotations
@@ -22,22 +23,24 @@ class RelayTimeout(Exception):
 
 class Relay:
     def __init__(self) -> None:
-        self._sockets: dict[str, Any] = {}
+        # device_id -> (account_id, socket)
+        self._sockets: dict[str, tuple[str, Any]] = {}
         self._waiting: dict[str, tuple[str, asyncio.Future]] = {}
 
     def online(self, device_id: str) -> bool:
         return device_id in self._sockets
 
-    def attach(self, device_id: str, socket: Any) -> None:
-        # A newer connection from the same computer replaces the older one.
-        self._sockets[device_id] = socket
+    def attach(self, device_id: str, account_id: str, socket: Any) -> None:
+        # A newer connection from the same device replaces the older one.
+        self._sockets[device_id] = (account_id, socket)
 
     def detach(self, device_id: str, socket: Any) -> None:
-        if self._sockets.get(device_id) is socket:
+        entry = self._sockets.get(device_id)
+        if entry is not None and entry[1] is socket:
             del self._sockets[device_id]
 
     def deliver(self, device_id: str, message: dict) -> None:
-        """Hands a reply to the request waiting for it. Replies from any other computer are ignored."""
+        """Hands a reply to the request waiting for it. Replies from any other device are ignored."""
         entry = self._waiting.get(str(message.get("id", "")))
         if entry is None:
             return
@@ -46,9 +49,10 @@ class Relay:
             future.set_result(message)
 
     async def call(self, device_id: str, op: str, args: dict, timeout: float) -> dict:
-        socket = self._sockets.get(device_id)
-        if socket is None:
+        entry = self._sockets.get(device_id)
+        if entry is None:
             raise NotOnline()
+        socket = entry[1]
         request_id = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self._waiting[request_id] = (device_id, future)
@@ -62,3 +66,12 @@ class Relay:
             raise NotOnline() from exc
         finally:
             self._waiting.pop(request_id, None)
+
+    async def push(self, account_id: str, message: dict) -> None:
+        """Sends [message] to every open connection of the account. A connection that fails is dropped."""
+        targets = [(dev, sock) for dev, (acc, sock) in list(self._sockets.items()) if acc == account_id]
+        for device_id, socket in targets:
+            try:
+                await socket.send_json(message)
+            except (RuntimeError, OSError):
+                self.detach(device_id, socket)

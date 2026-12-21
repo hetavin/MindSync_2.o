@@ -438,6 +438,12 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
 
     # ---- devices ---------------------------------------------------------------------
 
+    def devices_message(account_id: str) -> dict:
+        return {"type": "devices", "devices": [device_view(d) for d in store.devices(account_id)]}
+
+    async def push_devices(account_id: str) -> None:
+        await relay.push(account_id, devices_message(account_id))
+
     def device_view(d: dict) -> dict:
         return {
             "device_id": d["id"],
@@ -451,7 +457,7 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         }
 
     @app.post("/v1/devices", status_code=201)
-    def add_device(body: DeviceIn, acc: Account = Depends(current_account)):
+    async def add_device(body: DeviceIn, acc: Account = Depends(current_account)):
         # The first device of an account is trusted. Later devices wait for an existing device to approve them.
         status = "pending" if store.active_device_count(acc.id) > 0 else "active"
         device = {
@@ -459,6 +465,7 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             "roles": list(body.roles), "public_key": body.public_key, "status": status, "created_at": time.time(),
         }
         store.device_insert(device)
+        await push_devices(acc.id)
         return device_view(store.device(acc.id, device["id"]))
 
     @app.get("/v1/devices")
@@ -488,16 +495,19 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
 
     @app.websocket("/v1/relay")
     async def relay_socket(websocket: WebSocket, device_id: str = Query(min_length=1, max_length=64)):
-        """The computer's end of the relay. It stays open while MindSync runs on that computer."""
+        """A device's open connection. It stays open while MindSync runs there, and it is how the
+        server knows the device is online. Only computers with the target role receive file requests."""
         header = websocket.headers.get("authorization") or ""
         acc = account_for_token(header[len("Bearer "):] if header.startswith("Bearer ") else None)
         device = store.device(acc.id, device_id) if acc else None
-        if device is None or device["status"] != "active" or "target" not in device["roles"]:
+        if device is None:
             await websocket.close(code=4403)
             return
         await websocket.accept()
-        relay.attach(device_id, websocket)
+        relay.attach(device_id, acc.id, websocket)
         try:
+            await websocket.send_json(devices_message(acc.id))
+            await push_devices(acc.id)  # everyone else learns this device is online
             while True:
                 message = await websocket.receive_json()
                 if isinstance(message, dict):
@@ -505,13 +515,14 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         except WebSocketDisconnect:
             pass
         except Exception:
-            # Bad frames or a broken connection: drop this connection; the computer reconnects.
+            # Bad frames or a broken connection: drop this connection; the device reconnects.
             pass
         finally:
             relay.detach(device_id, websocket)
+            await push_devices(acc.id)
 
     @app.post("/v1/devices/{device_id}/approve")
-    def approve_device(device_id: str, body: DeviceApproveIn, acc: Account = Depends(current_account)):
+    async def approve_device(device_id: str, body: DeviceApproveIn, acc: Account = Depends(current_account)):
         device = store.device(acc.id, device_id)
         if device is None:
             raise NotFound("device not found")
@@ -521,12 +532,14 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if approver is None or approver["status"] != "active":
             raise HTTPException(403, "the approver must be an active device of this account")
         store.device_set_status(acc.id, device_id, "active", approver["id"])
+        await push_devices(acc.id)
         return device_view(store.device(acc.id, device_id))
 
     @app.delete("/v1/devices/{device_id}", status_code=204)
-    def remove_device(device_id: str, acc: Account = Depends(current_account)):
+    async def remove_device(device_id: str, acc: Account = Depends(current_account)):
         if not store.device_delete(acc.id, device_id):
             raise NotFound("device not found")
+        await push_devices(acc.id)
         return Response(status_code=204)
 
     return app
