@@ -56,7 +56,7 @@ def normalize_phrase(text: str) -> str:
 
 def create_app(settings: Settings | None = None, registry: ToolRegistry | None = None) -> FastAPI:
     settings = settings or load_settings()
-    store = Store(settings.db_path)
+    store = Store(settings.db_path, database_url=settings.database_url, schema=settings.database_schema)
     policy = PolicyEngine.from_file(settings.policy_path)
     registry = registry or default_registry()
 

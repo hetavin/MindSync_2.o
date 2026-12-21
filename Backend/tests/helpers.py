@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import atexit
+import os
 import time
 import uuid
 from pathlib import Path
@@ -13,6 +15,34 @@ from app.engine.policy import PolicyEngine
 from app.engine.runner import RunEnv
 from app.engine.tools import ToolRegistry
 from app.store import Store
+
+# Set MINDSYNC_TEST_DATABASE_URL to run the suite against PostgreSQL.
+# Each test then gets its own schema, and the schemas are dropped at exit.
+_TEST_PG_SCHEMAS: list[tuple[str, str]] = []
+
+
+def _test_database() -> dict:
+    url = os.environ.get("MINDSYNC_TEST_DATABASE_URL")
+    if not url:
+        return {}
+    schema = "mt_" + uuid.uuid4().hex[:16]
+    _TEST_PG_SCHEMAS.append((url, schema))
+    # Each database call crosses the network, so the 10 s test budget is too tight.
+    return {"database_url": url, "database_schema": schema, "max_wall_s": 300.0}
+
+
+def _drop_test_schemas() -> None:
+    if not _TEST_PG_SCHEMAS:
+        return
+    import psycopg
+    from psycopg import sql
+
+    for url, schema in _TEST_PG_SCHEMAS:
+        with psycopg.connect(url, autocommit=True, connect_timeout=30) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+
+
+atexit.register(_drop_test_schemas)
 
 
 def make_settings(root: Path, **overrides) -> Settings:
@@ -29,6 +59,7 @@ def make_settings(root: Path, **overrides) -> Settings:
         signin_max_failures=3,
         signin_window_s=900.0,
     )
+    base.update(_test_database())
     base.update(overrides)
     return Settings(**base)
 
@@ -38,7 +69,8 @@ class EngineHarness:
 
     def __init__(self, tmp: Path, registry: ToolRegistry, **settings_overrides) -> None:
         self.settings = make_settings(tmp, **settings_overrides)
-        self.store = Store(self.settings.db_path)
+        self.store = Store(self.settings.db_path, database_url=self.settings.database_url,
+                           schema=self.settings.database_schema)
         self.account_id = uuid.uuid4().hex
         self.store.create_account(
             account_id=self.account_id, email=f"{self.account_id}@example.com", password_hash="unused",

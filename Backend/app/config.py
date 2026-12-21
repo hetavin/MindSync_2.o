@@ -24,6 +24,8 @@ class Settings:
     signin_window_s: float = 900.0
     google_cse_key: str | None = None
     google_cse_cx: str | None = None
+    database_url: str | None = None    # PostgreSQL URL; None means SQLite at db_path
+    database_schema: str | None = None  # tests only: isolates each test's PostgreSQL tables
     policy_path: Path = BACKEND_DIR / "app" / "policy_rules.json"
 
     @property
@@ -31,7 +33,32 @@ class Settings:
         return self.data_dir / "workspaces"
 
 
+ENV_FILE = BACKEND_DIR / ".env"
+
+
+def load_env_file(path: Path = ENV_FILE) -> None:
+    """Read KEY=VALUE lines from a .env file into os.environ.
+
+    Values already set in the real environment win, so Render's dashboard
+    settings override the file. A missing file is not an error.
+    """
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key.strip(), value)
+
+
 def load_settings(data_dir: str | os.PathLike | None = None) -> Settings:
+    load_env_file()
     root = Path(data_dir or os.environ.get("MINDSYNC_DATA_DIR") or BACKEND_DIR / "data").resolve()
     root.mkdir(parents=True, exist_ok=True)
     return Settings(
@@ -39,4 +66,5 @@ def load_settings(data_dir: str | os.PathLike | None = None) -> Settings:
         db_path=root / "mindsync.db",
         google_cse_key=os.environ.get("MINDSYNC_GOOGLE_CSE_KEY") or None,
         google_cse_cx=os.environ.get("MINDSYNC_GOOGLE_CSE_CX") or None,
+        database_url=os.environ.get("DATABASE_URL") or None,
     )

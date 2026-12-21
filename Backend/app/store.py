@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from .db import connect, init_db
+from .db import Database
 
 
 def _dump(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def _account(row: sqlite3.Row | None) -> dict | None:
+def _account(row: Any) -> dict | None:
     if row is None:
         return None
     data = dict(row)
@@ -24,34 +23,29 @@ def _account(row: sqlite3.Row | None) -> dict | None:
     return data
 
 
-def _step(row: sqlite3.Row) -> dict:
+def _step(row: Any) -> dict:
     data = dict(row)
+    data.pop("seq", None)
     data["output"] = json.loads(data.pop("output_json")) if data["output_json"] else None
     return data
 
 
-def _event(row: sqlite3.Row) -> dict:
+def _event(row: Any) -> dict:
     data = dict(row)
     data["data"] = json.loads(data.pop("data_json"))
     return data
 
 
 class Store:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, database_url: str | None = None, schema: str | None = None) -> None:
         self.db_path = Path(db_path)
-        init_db(self.db_path)
+        self.db = Database(self.db_path, database_url=database_url, schema=schema)
+        self.db.init()
 
     @contextmanager
-    def tx(self) -> Iterator[sqlite3.Connection]:
-        conn = connect(self.db_path)
-        try:
+    def tx(self) -> Iterator[Any]:
+        with self.db.tx() as conn:
             yield conn
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     # ---- accounts -------------------------------------------------------
 
@@ -112,15 +106,13 @@ class Store:
 
     def try_consume(self, account_id: str, name: str, day: str, limit: int) -> bool:
         with self.tx() as c:
-            c.execute("INSERT OR IGNORE INTO usage_counters (account_id, name, day, used) VALUES (?, ?, ?, 0)",
-                      (account_id, name, day))
-            used = c.execute("SELECT used FROM usage_counters WHERE account_id = ? AND name = ? AND day = ?",
-                             (account_id, name, day)).fetchone()["used"]
-            if used >= limit:
-                return False
-            c.execute("UPDATE usage_counters SET used = used + 1 WHERE account_id = ? AND name = ? AND day = ?",
-                      (account_id, name, day))
-            return True
+            c.execute("INSERT INTO usage_counters (account_id, name, day, used) VALUES (?, ?, ?, 0)"
+                      " ON CONFLICT DO NOTHING", (account_id, name, day))
+            # One atomic statement: the limit check and the increment cannot race.
+            cur = c.execute("UPDATE usage_counters SET used = used + 1"
+                            " WHERE account_id = ? AND name = ? AND day = ? AND used < ?",
+                            (account_id, name, day, limit))
+            return cur.rowcount > 0
 
     # ---- runs and steps -------------------------------------------------------
 
@@ -132,10 +124,11 @@ class Store:
                 (run["id"], run["account_id"], run["goal"], run["plan_json"], run["plan_hash"], run["status"],
                  run["created_at"], run["created_at"], run["deadline_ts"]),
             )
-            for step in steps:
+            for seq, step in enumerate(steps):
                 c.execute(
-                    "INSERT INTO steps (run_id, step_id, tool, effect, status, attempts) VALUES (?, ?, ?, ?, 'pending', 0)",
-                    (run["id"], step["step_id"], step["tool"], step["effect"]),
+                    "INSERT INTO steps (run_id, step_id, seq, tool, effect, status, attempts)"
+                    " VALUES (?, ?, ?, ?, ?, 'pending', 0)",
+                    (run["id"], step["step_id"], seq, step["tool"], step["effect"]),
                 )
 
     def get_run(self, account_id: str, run_id: str) -> dict | None:
@@ -160,7 +153,7 @@ class Store:
 
     def list_steps(self, run_id: str) -> list[dict]:
         with self.tx() as c:
-            rows = c.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY rowid", (run_id,)).fetchall()
+            rows = c.execute("SELECT * FROM steps WHERE run_id = ? ORDER BY seq", (run_id,)).fetchall()
         return [_step(r) for r in rows]
 
     def update_step(self, run_id: str, step_id: str, **fields: Any) -> None:
@@ -205,7 +198,7 @@ class Store:
                  approval["expires_at"]),
             )
 
-    def _approval(self, row: sqlite3.Row | None) -> dict | None:
+    def _approval(self, row: Any) -> dict | None:
         if row is None:
             return None
         data = dict(row)
@@ -215,7 +208,7 @@ class Store:
     def latest_approval(self, run_id: str, step_id: str) -> dict | None:
         with self.tx() as c:
             row = c.execute(
-                "SELECT * FROM approvals WHERE run_id = ? AND step_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1",
+                "SELECT * FROM approvals WHERE run_id = ? AND step_id = ? ORDER BY requested_at DESC LIMIT 1",
                 (run_id, step_id),
             ).fetchone()
         return self._approval(row)
@@ -294,7 +287,7 @@ class Store:
             rows = c.execute("SELECT * FROM devices WHERE account_id = ? ORDER BY created_at", (account_id,)).fetchall()
         return [self._device(r) for r in rows]
 
-    def _device(self, row: sqlite3.Row | None) -> dict | None:
+    def _device(self, row: Any) -> dict | None:
         if row is None:
             return None
         data = dict(row)
