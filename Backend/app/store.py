@@ -58,6 +58,22 @@ class Store:
                 (account_id, email, password_hash, totp_secret, _dump(recovery_hashes), _dump(allowed_domains), now),
             )
 
+    def mark_unverified(self, account_id: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO email_verifications (account_id, created_at) VALUES (?, ?)"
+                " ON CONFLICT (account_id) DO NOTHING",
+                (account_id, now),
+            )
+
+    def is_unverified(self, account_id: str) -> bool:
+        with self.tx() as c:
+            return c.execute("SELECT 1 FROM email_verifications WHERE account_id = ?", (account_id,)).fetchone() is not None
+
+    def mark_verified(self, account_id: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM email_verifications WHERE account_id = ?", (account_id,))
+
     def account_by_email(self, email: str) -> dict | None:
         with self.tx() as c:
             return _account(c.execute("SELECT * FROM accounts WHERE email = ?", (email,)).fetchone())

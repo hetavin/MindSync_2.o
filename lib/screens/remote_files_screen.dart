@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/mindsync_api.dart';
 import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
+import '../widgets/flow_popup.dart';
 import '../widgets/mindsync_widgets.dart';
 
 /// Browses the drives and shared folders of one of this account's computers.
@@ -90,7 +91,7 @@ class _RemoteFilesScreenState extends State<RemoteFilesScreen> {
 
   void _back() {
     if (_path.isEmpty) {
-      Navigator.of(context).maybePop();
+      closeFlow(context);
     } else {
       _open(parentOf(_path));
     }

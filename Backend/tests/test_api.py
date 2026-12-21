@@ -80,22 +80,24 @@ class AuthTests(ApiTestCase):
         self.assertNotIn("totp_secret", data)
         self.assertNotIn("otpauth_uri", data)
 
-    def test_signin_needs_password_and_the_emailed_code(self):
+    def test_a_new_account_must_verify_its_email_once(self):
         self.sign_up("bob@example.com")
         code = self.mailer.code_for("bob@example.com")
-        body = {"email": "bob@example.com", "password": PASSWORD, "code": code}
-        bad_password = self.client.post("/v1/auth/signin", json={**body, "password": "wrong password here"})
-        self.assertEqual(bad_password.status_code, 401)
-        bad_code = self.client.post("/v1/auth/signin", json={**body, "code": wrong_code(code)})
-        self.assertEqual(bad_code.status_code, 401)
-        self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 200)
+        base = {"email": "bob@example.com", "password": PASSWORD}
+        self.assertEqual(self.client.post("/v1/auth/signin", json=base).status_code, 403)
+        self.assertEqual(self.client.post("/v1/auth/signin", json={**base, "password": "wrong password here"}).status_code, 401)
+        self.assertEqual(self.client.post("/v1/auth/signin", json={**base, "code": wrong_code(code)}).status_code, 401)
+        self.assertEqual(self.client.post("/v1/auth/signin", json={**base, "code": code}).status_code, 200)
 
-    def test_an_emailed_code_works_once(self):
+    def test_after_verification_sign_in_needs_only_the_password(self):
         self.sign_up("carol@example.com")
         code = self.mailer.code_for("carol@example.com")
-        body = {"email": "carol@example.com", "password": PASSWORD, "code": code}
-        self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 200)
-        self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 401)
+        self.assertEqual(self.client.post("/v1/auth/signin", json={
+            "email": "carol@example.com", "password": PASSWORD, "code": code}).status_code, 200)
+        for _ in range(3):
+            res = self.client.post("/v1/auth/signin", json={"email": "carol@example.com", "password": PASSWORD})
+            self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(self.mailer.count_for("carol@example.com"), 1)  # no new email for each sign-in
 
     def test_sign_in_sends_a_fresh_code_on_request(self):
         self.sign_up("frank@example.com")
@@ -115,11 +117,21 @@ class AuthTests(ApiTestCase):
         self.assertEqual(res.status_code, 401)
         self.assertEqual(self.mailer.sent, [])
 
-    def test_recovery_code_still_signs_in_when_the_email_is_lost(self):
+    def test_recovery_code_verifies_a_new_account_when_the_email_is_lost(self):
         data = self.sign_up("hank@example.com")
         body = {"email": "hank@example.com", "password": PASSWORD, "code": data["recovery_codes"][0].lower()}
         self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 200)
-        self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 401)
+        # Once verified, the password alone is enough again.
+        self.assertEqual(self.client.post("/v1/auth/signin", json={
+            "email": "hank@example.com", "password": PASSWORD}).status_code, 200)
+
+    def test_a_wrong_recovery_code_on_a_verified_account_does_not_block_sign_in(self):
+        self.sign_up("nora@example.com")
+        self.client.post("/v1/auth/signin", json={
+            "email": "nora@example.com", "password": PASSWORD, "code": self.mailer.code_for("nora@example.com")})
+        res = self.client.post("/v1/auth/signin", json={
+            "email": "nora@example.com", "password": PASSWORD, "code": "ABCD-EFGH"})
+        self.assertEqual(res.status_code, 200, res.text)
 
     def test_failed_sign_ins_are_throttled(self):
         self.sign_up("erin@example.com")

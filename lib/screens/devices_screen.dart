@@ -207,6 +207,31 @@ class _DevicesScreenState extends State<DevicesScreen> {
               if (selected.isThisDevice)
                 GestureDetector(
                   onTap: () {
+                    store.shareWholeComputer = !store.shareWholeComputer;
+                    store.refresh();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    margin: const EdgeInsets.only(right: 8),
+                    decoration: BoxDecoration(
+                      color: c.fill,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      store.shareWholeComputer
+                          ? 'Whole computer shared'
+                          : 'Only shared folders',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: c.blue,
+                      ),
+                    ),
+                  ),
+                ),
+              if (selected.isThisDevice)
+                GestureDetector(
+                  onTap: () {
                     store.pauseAllRemote = !store.pauseAllRemote;
                     store.refresh();
                   },

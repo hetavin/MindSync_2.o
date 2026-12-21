@@ -34,6 +34,7 @@ class MindSyncStore extends ChangeNotifier {
             files: RemoteFiles(
               sharedFolders: () => allowedComputerFolders,
               paused: () => pauseAllRemote,
+              wholeComputer: () => shareWholeComputer,
             ),
             onDevices: applyDeviceSnapshot,
           )
@@ -142,12 +143,23 @@ class MindSyncStore extends ChangeNotifier {
     }
   }
 
-  /// Step 1 of sign-in: checks the password and emails a code.
-  /// Returns an error message to show, or null when the code step can start.
+  /// Step 1 of sign-in: checks the password.
+  /// A verified account is signed in straight away (sessionToken is set when null is returned).
+  /// A new account whose email is not yet verified gets a code emailed and goes to the code step.
+  /// Returns an error message to show, or null.
   Future<String?> beginSignIn({required String email, required String password}) async {
     userEmail = email;
     _pendingPassword = password;
-    return resendCode();
+    try {
+      final token = await api.signIn(email: email, password: password);
+      await _adoptSession(token);
+      return null;
+    } on ApiException catch (e) {
+      if (e.statusCode == 403) return resendCode();
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
   }
 
   /// Emails a new code to the account on the code step. Returns an error message, or null.
@@ -167,18 +179,23 @@ class MindSyncStore extends ChangeNotifier {
   Future<String?> verifyCode(String code) async {
     try {
       final token = await api.signIn(email: userEmail, password: _pendingPassword, code: code);
-      sessionToken = token;
-      _pendingPassword = '';
-      authNotice = null;
-      await _saveSession(token);
-      await syncDevices();
-      notifyListeners();
+      await _adoptSession(token);
       return null;
     } on ApiException catch (e) {
       return e.message;
     } catch (_) {
       return 'Could not reach the MindSync server. Check your internet connection.';
     }
+  }
+
+  /// Keeps a new session: saves it, loads the devices and starts the live connection.
+  Future<void> _adoptSession(String token) async {
+    sessionToken = token;
+    _pendingPassword = '';
+    authNotice = null;
+    await _saveSession(token);
+    await syncDevices();
+    notifyListeners();
   }
 
   /// Ends the session on the server and returns to the welcome screen.
@@ -237,6 +254,9 @@ class MindSyncStore extends ChangeNotifier {
   // Remote commands on this computer (Screen 42)
   bool allowRemoteCommands = true;
   bool pauseAllRemote = false;
+
+  /// When true, the phone can browse every drive and folder on this computer, not only the shared ones.
+  bool shareWholeComputer = true;
   bool allowFilesSeeNames = true;
   bool allowFilesTake = false;
   final Map<String, bool> controllerAllowSwitches = {};
@@ -711,8 +731,6 @@ class MindSyncStore extends ChangeNotifier {
     return api.deviceFiles(token: token, deviceId: deviceId, op: op, path: path);
   }
 
-  /// Registers this install on the account if needed, then loads every device on the account.
-  /// Errors are not shown here: the list stays as it was and the next sign-in or screen open tries again.
   /// Applies a device list pushed by the server over the live connection.
   void applyDeviceSnapshot(List<dynamic> raw) {
     final remote = [
@@ -724,6 +742,8 @@ class MindSyncStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Registers this install on the account if needed, then loads every device on the account.
+  /// Errors are not shown here: the list stays as it was and the next sign-in or screen open tries again.
   Future<void> syncDevices() async {
     final token = sessionToken;
     if (token == null) return;

@@ -94,10 +94,12 @@ class MindSyncApi {
   }
 
   /// Signs in with the password and the emailed 6-digit code (or a recovery code). Returns a session token.
+  /// [code] is needed only while the account's email is not yet verified (a new account);
+  /// the server answers 403 when it is needed and nothing was sent.
   Future<String> signIn({
     required String email,
     required String password,
-    required String code,
+    String code = '',
   }) async {
     final data = await _post('/v1/auth/signin', {
       'email': email,

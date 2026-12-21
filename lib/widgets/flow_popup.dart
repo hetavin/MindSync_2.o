@@ -51,6 +51,7 @@ void closeFlow(BuildContext context) {
   if (nav.canPop()) {
     nav.pop();
   } else {
-    Navigator.of(context, rootNavigator: true).pop();
+    // maybePop: if nothing is open above this screen, do nothing rather than fail.
+    Navigator.of(context, rootNavigator: true).maybePop();
   }
 }

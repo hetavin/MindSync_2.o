@@ -417,6 +417,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               );
               return;
             }
+                  final isDesktop = MediaQuery.of(context).size.width >= 760;
                   setState(() => _busy = true);
                   final error = await widget.store.beginSignIn(
                     email: email,
@@ -425,10 +426,17 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   if (!mounted) return;
                   setState(() => _busy = false);
                   if (error != null) {
-                    _showError('Could not send the code', error);
+                    _showError('Could not sign in', error);
                     return;
                   }
                   _isSignUpPath = false;
+                  if (widget.store.sessionToken != null) {
+                    // Verified account: the password was enough. Same destination as after the code.
+                    widget.store.setAuthStage(
+                      isDesktop ? AuthFlowStage.authenticated : AuthFlowStage.setupDevice,
+                    );
+                    return;
+                  }
                   widget.store.setAuthStage(AuthFlowStage.secondStepCode);
                 },
         ),

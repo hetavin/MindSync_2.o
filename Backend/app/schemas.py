@@ -39,7 +39,8 @@ class SendCodeIn(_Strict):
 class SignInIn(_Strict):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=256)
-    code: str = Field(min_length=6, max_length=32)  # 6-digit code from email, or a recovery code
+    # Needed only while the account's email is not yet verified (the 6-digit code), or to use a recovery code.
+    code: str = Field(default="", max_length=32)
 
 
 class AllowedDomainsIn(_Strict):

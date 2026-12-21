@@ -232,6 +232,7 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             now=now,
         )
         # The account exists even if mail fails; the app can ask for a new code.
+        store.mark_unverified(account_id, now)
         code_sent = True
         try:
             issue_email_code(account_id, body.email, now)
@@ -259,6 +260,14 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         issue_email_code(acc["id"], acc["email"], now)
         return {"sent": True, "expires_in": int(settings.code_ttl_s)}
 
+    def _use_recovery_code(acc: dict, code: str) -> bool:
+        """Accepts a recovery code once; it is removed from the account when used."""
+        h = security.hash_recovery(code)
+        if h not in acc["recovery_hashes"]:
+            return False
+        store.update_account(acc["id"], recovery_hashes=[x for x in acc["recovery_hashes"] if x != h])
+        return True
+
     @app.post("/v1/auth/signin")
     def signin(body: SignInIn):
         email = body.email.strip().lower()
@@ -268,20 +277,27 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             raise HTTPException(429, "too many failed sign-in attempts; try again later")
         acc = store.account_by_email(email)
         ok = acc is not None and security.verify_password(body.password, acc["password_hash"])
-        if ok:
-            code = body.code.strip()
+        if not ok:
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid email or password")
+        code = body.code.strip()
+        if store.is_unverified(acc["id"]):
+            # A new account: the 6-digit code from its signup email (or a recovery code) is required once.
+            if not code:
+                raise HTTPException(403, "email verification required")
             if re.fullmatch(r"\d{6}", code):
                 ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
                 if not ok:
                     store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
             else:
-                h = security.hash_recovery(code)
-                ok = h in acc["recovery_hashes"]
-                if ok:  # a recovery code works once
-                    store.update_account(acc["id"], recovery_hashes=[x for x in acc["recovery_hashes"] if x != h])
-        if not ok:
-            store.add_login_failure(key, now)
-            raise HTTPException(401, "invalid email, password or code")
+                ok = _use_recovery_code(acc, code)
+            if not ok:
+                store.add_login_failure(key, now)
+                raise HTTPException(401, "invalid code")
+            store.mark_verified(acc["id"])
+        elif code and not re.fullmatch(r"\d{6}", code):
+            # A recovery code still works on a verified account (it is used up when used).
+            _use_recovery_code(acc, code)
         token = security.new_token()
         expires = now + settings.session_ttl_s
         store.create_session(security.sha256_hex(token), acc["id"], expires, now)

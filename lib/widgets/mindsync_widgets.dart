@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import '../theme/mindsync_theme.dart';
+import 'flow_popup.dart';
 
 class MindSyncLogoBadge extends StatelessWidget {
   const MindSyncLogoBadge({
@@ -476,7 +477,7 @@ class BackHeader extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             GestureDetector(
-              onTap: onBack ?? () => Navigator.of(context).maybePop(),
+              onTap: onBack ?? () => closeFlow(context),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(

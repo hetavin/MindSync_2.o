@@ -70,9 +70,12 @@ class RemoteFiles {
   RemoteFiles({
     required this.sharedFolders,
     required this.paused,
+    this.wholeComputer = _never,
     String? profileDir,
     this.driveDetails,
   }) : profileDir = profileDir ?? Platform.environment['USERPROFILE'] ?? r'C:\Users\Public';
+
+  static bool _never() => false;
 
   /// The folder names or full paths the user shared on this computer.
   final List<String> Function() sharedFolders;
@@ -80,12 +83,21 @@ class RemoteFiles {
   /// True while the user has paused remote access on this computer.
   final bool Function() paused;
 
+  /// True when the whole computer is shared: every drive and folder can be browsed.
+  final bool Function() wholeComputer;
+
   final String profileDir;
 
   /// Replaces the PowerShell drive query in tests. Each entry has DeviceID, VolumeName, Size, FreeSpace.
   final Future<List<Map<String, dynamic>>> Function()? driveDetails;
 
-  SharedRoots get _roots => SharedRoots(sharedRootsFrom(sharedFolders(), profileDir));
+  SharedRoots get _roots => SharedRoots([
+        ...sharedRootsFrom(sharedFolders(), profileDir),
+        if (wholeComputer())
+          for (var code = 'A'.codeUnitAt(0); code <= 'Z'.codeUnitAt(0); code++)
+            if (Directory('${String.fromCharCode(code)}:\\').existsSync())
+              '${String.fromCharCode(code)}:\\',
+      ]);
 
   Future<Map<String, dynamic>> handle(String op, Map<String, dynamic> args) async {
     if (paused()) {
