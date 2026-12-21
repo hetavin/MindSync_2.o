@@ -127,7 +127,7 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 
 -- A row here means the account has not yet proved it owns its email address. Only new
--- accounts get one; signing in to a verified account needs the password alone.
+-- accounts get one. Signing in to a verified account needs the password alone.
 CREATE TABLE IF NOT EXISTS email_verifications (
     account_id  TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     created_at  REAL NOT NULL
