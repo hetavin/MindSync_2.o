@@ -1,18 +1,45 @@
 """HTTP API end to end: accounts, sign-in, runs, approvals, isolation, teach-once, devices and budgets."""
 
+import re
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app import security
 from app.config import BACKEND_DIR
 from app.main import create_app
+from app.mailer import EmailError
 from tests.helpers import make_settings
 
 PASSWORD = "correct horse battery staple"
+
+
+class FakeMailer:
+    """Records every email instead of sending it."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.sent: list[tuple[str, str, str]] = []
+
+    def send(self, to: str, subject: str, body: str) -> None:
+        if self.fail:
+            raise EmailError("The sign-in code could not be sent. Try again in a minute.")
+        self.sent.append((to, subject, body))
+
+    def code_for(self, email: str) -> str:
+        """The code in the newest email to this address."""
+        for to, _, body in reversed(self.sent):
+            if to == email:
+                return re.search(r"code is (\d{6})", body).group(1)
+        raise AssertionError(f"no code was emailed to {email}")
+
+    def count_for(self, email: str) -> int:
+        return sum(1 for to, _, _ in self.sent if to == email)
+
+
+def wrong_code(code: str) -> str:
+    return "000000" if code != "000000" else "111111"
 
 
 class ApiTestCase(unittest.TestCase):
@@ -21,7 +48,8 @@ class ApiTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.settings = make_settings(Path(self.tmp.name), **self.overrides)
-        self.client = TestClient(create_app(self.settings))
+        self.mailer = FakeMailer()
+        self.client = TestClient(create_app(self.settings, mailer=self.mailer))
 
     def tearDown(self):
         self.client.close()
@@ -32,41 +60,64 @@ class ApiTestCase(unittest.TestCase):
         self.assertEqual(res.status_code, 201, res.text)
         return res.json()
 
-    def sign_in(self, email, secret):
-        code = security.totp_at(secret, time.time())
+    def sign_in(self, email):
+        code = self.mailer.code_for(email)
         res = self.client.post("/v1/auth/signin", json={"email": email, "password": PASSWORD, "code": code})
         self.assertEqual(res.status_code, 200, res.text)
         return {"Authorization": f"Bearer {res.json()['token']}"}
 
     def account(self, email="alice@example.com"):
         data = self.sign_up(email)
-        return {"id": data["account_id"], "headers": self.sign_in(email, data["totp_secret"]), "data": data}
+        return {"id": data["account_id"], "headers": self.sign_in(email), "data": data}
 
 
 class AuthTests(ApiTestCase):
-    def test_signin_needs_password_and_code(self):
+    def test_signup_emails_a_six_digit_code_and_returns_no_authenticator_secret(self):
         data = self.sign_up("bob@example.com")
-        code = security.totp_at(data["totp_secret"], time.time())
-        bad_password = self.client.post("/v1/auth/signin",
-                                        json={"email": "bob@example.com", "password": "wrong password here", "code": code})
-        self.assertEqual(bad_password.status_code, 401)
-        bad_code = self.client.post("/v1/auth/signin",
-                                    json={"email": "bob@example.com", "password": PASSWORD, "code": "000000"})
-        self.assertIn(bad_code.status_code, (401,))
-        ok = self.client.post("/v1/auth/signin", json={"email": "bob@example.com", "password": PASSWORD, "code": code})
-        self.assertEqual(ok.status_code, 200)
+        self.assertTrue(data["code_sent"])
+        self.assertEqual(self.mailer.count_for("bob@example.com"), 1)
+        self.assertRegex(self.mailer.code_for("bob@example.com"), r"^\d{6}$")
+        self.assertNotIn("totp_secret", data)
+        self.assertNotIn("otpauth_uri", data)
 
-    def test_an_authenticator_code_cannot_be_replayed(self):
-        data = self.sign_up("carol@example.com")
-        code = security.totp_at(data["totp_secret"], time.time())
+    def test_signin_needs_password_and_the_emailed_code(self):
+        self.sign_up("bob@example.com")
+        code = self.mailer.code_for("bob@example.com")
+        body = {"email": "bob@example.com", "password": PASSWORD, "code": code}
+        bad_password = self.client.post("/v1/auth/signin", json={**body, "password": "wrong password here"})
+        self.assertEqual(bad_password.status_code, 401)
+        bad_code = self.client.post("/v1/auth/signin", json={**body, "code": wrong_code(code)})
+        self.assertEqual(bad_code.status_code, 401)
+        self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 200)
+
+    def test_an_emailed_code_works_once(self):
+        self.sign_up("carol@example.com")
+        code = self.mailer.code_for("carol@example.com")
         body = {"email": "carol@example.com", "password": PASSWORD, "code": code}
         self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 200)
         self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 401)
 
-    def test_recovery_code_works_once(self):
-        data = self.sign_up("dave@example.com")
-        code = data["recovery_codes"][0]
-        body = {"email": "dave@example.com", "password": PASSWORD, "code": code.lower()}
+    def test_sign_in_sends_a_fresh_code_on_request(self):
+        self.sign_up("frank@example.com")
+        first = self.mailer.code_for("frank@example.com")
+        # Signup just sent one, so a second request inside the cooldown is refused.
+        cooldown = self.client.post("/v1/auth/code/send", json={"email": "frank@example.com", "password": PASSWORD})
+        self.assertEqual(cooldown.status_code, 429)
+        self.assertEqual(self.mailer.count_for("frank@example.com"), 1)
+        # The first code still works, because a refused request does not replace it.
+        self.assertEqual(self.client.post("/v1/auth/signin", json={
+            "email": "frank@example.com", "password": PASSWORD, "code": first}).status_code, 200)
+
+    def test_code_send_needs_the_right_password(self):
+        self.sign_up("gina@example.com")
+        self.mailer.sent.clear()
+        res = self.client.post("/v1/auth/code/send", json={"email": "gina@example.com", "password": "not the password"})
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(self.mailer.sent, [])
+
+    def test_recovery_code_still_signs_in_when_the_email_is_lost(self):
+        data = self.sign_up("hank@example.com")
+        body = {"email": "hank@example.com", "password": PASSWORD, "code": data["recovery_codes"][0].lower()}
         self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 200)
         self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 401)
 
@@ -93,6 +144,46 @@ class AuthTests(ApiTestCase):
         self.sign_up("dup@example.com")
         self.assertEqual(self.client.post("/v1/auth/signup",
                                           json={"email": "dup@example.com", "password": PASSWORD}).status_code, 409)
+
+
+class CodeLimitTests(ApiTestCase):
+    overrides = {"signin_max_failures": 50}  # let the per-code attempt limit trigger first
+
+    def test_a_code_is_dropped_after_too_many_wrong_tries(self):
+        self.sign_up("ivy@example.com")
+        code = self.mailer.code_for("ivy@example.com")
+        body = {"email": "ivy@example.com", "password": PASSWORD}
+        for _ in range(self.settings.code_max_attempts):
+            self.assertEqual(self.client.post("/v1/auth/signin", json={**body, "code": wrong_code(code)}).status_code, 401)
+        # The right code no longer works: the attempts used it up.
+        self.assertEqual(self.client.post("/v1/auth/signin", json={**body, "code": code}).status_code, 401)
+
+class ExpiredCodeTests(ApiTestCase):
+    overrides = {"code_ttl_s": -1.0}  # every code is already expired when it is sent
+
+    def test_an_expired_code_is_refused(self):
+        self.sign_up("jack@example.com")
+        code = self.mailer.code_for("jack@example.com")
+        res = self.client.post("/v1/auth/signin", json={"email": "jack@example.com", "password": PASSWORD, "code": code})
+        self.assertEqual(res.status_code, 401)
+
+
+class MailFailureTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.mailer = FakeMailer(fail=True)
+        self.client = TestClient(create_app(self.settings, mailer=self.mailer))
+
+    def test_signup_still_creates_the_account_and_reports_no_code(self):
+        data = self.sign_up("kim@example.com")
+        self.assertFalse(data["code_sent"])
+        self.assertEqual(len(data["recovery_codes"]), 8)
+
+    def test_asking_for_a_code_reports_the_mail_failure(self):
+        self.sign_up("kim@example.com")
+        res = self.client.post("/v1/auth/code/send", json={"email": "kim@example.com", "password": PASSWORD})
+        self.assertEqual(res.status_code, 503)
+        self.assertIn("could not be sent", res.json()["detail"])
 
 
 class RunTests(ApiTestCase):

@@ -20,7 +20,7 @@ class _Strict(BaseModel):
 
 class SignUpIn(_Strict):
     email: str = Field(max_length=254)
-    password: str = Field(min_length=12, max_length=256)
+    password: str = Field(min_length=8, max_length=256)
 
     @field_validator("email")
     @classmethod
@@ -31,10 +31,15 @@ class SignUpIn(_Strict):
         return value
 
 
+class SendCodeIn(_Strict):
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=1, max_length=256)
+
+
 class SignInIn(_Strict):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=256)
-    code: str = Field(min_length=6, max_length=32)  # 6-digit authenticator code, or a recovery code
+    code: str = Field(min_length=6, max_length=32)  # 6-digit code from email, or a recovery code
 
 
 class AllowedDomainsIn(_Strict):

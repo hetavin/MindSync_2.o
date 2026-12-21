@@ -22,7 +22,12 @@ class _MindSyncAppState extends State<MindSyncApp> {
   @override
   void initState() {
     super.initState();
-    _store = widget.store ?? MindSyncStore();
+    if (widget.store != null) {
+      _store = widget.store!;
+    } else {
+      // Restores a saved session in the background; the welcome screen shows until it finishes.
+      _store = MindSyncStore()..restoreSession();
+    }
   }
 
   @override

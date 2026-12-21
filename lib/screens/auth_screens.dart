@@ -18,12 +18,18 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
   final _deviceNameCtrl = TextEditingController();
+  final _passwordConfirmCtrl = TextEditingController();
+  final _recoveryInputCtrl = TextEditingController();
   final List<TextEditingController> _otpCtrls =
       List.generate(6, (_) => TextEditingController());
   final List<FocusNode> _otpFocusNodes =
       List.generate(6, (_) => FocusNode());
   bool _savedRecovery = false;
   bool _isSignUpPath = false;
+  /// True while a sign-up, sign-in or code check is waiting for the server.
+  bool _busy = false;
+  /// Sign-in with a recovery code instead of the 6-digit app code.
+  bool _useRecoveryCode = false;
 
   static final RegExp _emailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
   static final RegExp _sixDigitsPattern = RegExp(r'^\d{6}$');
@@ -33,6 +39,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
     _deviceNameCtrl.dispose();
+    _passwordConfirmCtrl.dispose();
+    _recoveryInputCtrl.dispose();
     for (final c in _otpCtrls) {
       c.dispose();
     }
@@ -99,6 +107,12 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
 
     Widget content;
     switch (stage) {
+      case AuthFlowStage.restoring:
+        content = const Padding(
+          padding: EdgeInsets.symmetric(vertical: 48),
+          child: Center(child: CircularProgressIndicator()),
+        );
+        break;
       case AuthFlowStage.welcome:
         content = _buildWelcome(context);
         break;
@@ -167,6 +181,13 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         const SizedBox(height: 16),
         const MindSyncLogoBadge(size: 42, fontSize: 22),
         const SizedBox(height: 22),
+        if (widget.store.authNotice != null) ...[
+          PrivacyNoteRow(
+            icon: Icons.info_outline_rounded,
+            text: widget.store.authNotice!,
+          ),
+          const SizedBox(height: 16),
+        ],
         Text(
           'Tell any of your\ndevices what to do',
           style: TextStyle(
@@ -258,34 +279,58 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         ),
         const SizedBox(height: 14),
         const SectionLabel('Password'),
-        TextField(
+        _PasswordField(
           controller: _passwordCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(hintText: 'At least 12 characters'),
+          hintText: 'At least 8 characters',
+        ),
+        const SizedBox(height: 14),
+        const SectionLabel('Repeat password'),
+        _PasswordField(
+          controller: _passwordConfirmCtrl,
+          hintText: 'Type the same password again',
         ),
         const SizedBox(height: 18),
         PrimaryButton(
-          label: 'Create account',
-          onPressed: () {
-            final email = _emailCtrl.text.trim();
-            if (!_isValidEmail(email)) {
-              _showError(
-                'Check your email',
-                'Enter a valid email address, like name@example.com.',
-              );
-              return;
-            }
-            if (_passwordCtrl.text.length < 12) {
-              _showError(
-                'Password too short',
-                'Your password needs at least 12 characters.',
-              );
-              return;
-            }
-            widget.store.userEmail = email;
-            _isSignUpPath = true;
-            widget.store.setAuthStage(AuthFlowStage.secondStepCode);
-          },
+          label: _busy ? 'Creating account...' : 'Create account',
+          onPressed: _busy
+              ? null
+              : () async {
+                  final email = _emailCtrl.text.trim();
+                  if (!_isValidEmail(email)) {
+                    _showError(
+                      'Check your email',
+                      'Enter a valid email address, like name@example.com.',
+                    );
+                    return;
+                  }
+                  if (_passwordCtrl.text.length < 8) {
+                    _showError(
+                      'Password too short',
+                      'Your password needs at least 8 characters.',
+                    );
+                    return;
+                  }
+                  if (_passwordCtrl.text != _passwordConfirmCtrl.text) {
+                    _showError(
+                      'Passwords do not match',
+                      'Type the same password in both boxes.',
+                    );
+                    return;
+                  }
+                  setState(() => _busy = true);
+                  final error = await widget.store.beginSignUp(
+                    email: email,
+                    password: _passwordCtrl.text,
+                  );
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  if (error != null) {
+                    _showError('Could not create account', error);
+                    return;
+                  }
+                  _isSignUpPath = true;
+                  widget.store.setAuthStage(AuthFlowStage.secondStepCode);
+                },
         ),
         const SizedBox(height: 14),
         const PrivacyNoteRow(
@@ -340,15 +385,16 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         ),
         const SizedBox(height: 14),
         const SectionLabel('Password'),
-        TextField(
+        _PasswordField(
           controller: _passwordCtrl,
-          obscureText: true,
-          decoration: const InputDecoration(hintText: 'Your password'),
+          hintText: 'Your password',
         ),
         const SizedBox(height: 18),
         PrimaryButton(
-          label: 'Continue',
-          onPressed: () {
+          label: _busy ? 'Sending code...' : 'Continue',
+          onPressed: _busy
+              ? null
+              : () async {
             final email = _emailCtrl.text.trim();
             if (email.isEmpty) {
               _showError(
@@ -371,20 +417,26 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               );
               return;
             }
-            widget.store.userEmail = email;
-            _isSignUpPath = false;
-            widget.store.setAuthStage(
-              isDesktop
-                  ? AuthFlowStage.approveComputer
-                  : AuthFlowStage.secondStepCode,
-            );
-          },
+                  setState(() => _busy = true);
+                  final error = await widget.store.beginSignIn(
+                    email: email,
+                    password: _passwordCtrl.text,
+                  );
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  if (error != null) {
+                    _showError('Could not send the code', error);
+                    return;
+                  }
+                  _isSignUpPath = false;
+                  widget.store.setAuthStage(AuthFlowStage.secondStepCode);
+                },
         ),
         const SizedBox(height: 14),
         if (!isDesktop) ...[
           const PrivacyNoteRow(
             icon: Icons.shield_outlined,
-            text: 'Next: a code from your authenticator app.',
+            text: 'Next: a 6-digit code sent to your email.',
           ),
           const SizedBox(height: 14),
           const MindSyncCard(
@@ -421,12 +473,19 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         BackHeader(
           backLabel: 'Back',
           title: 'Enter your code',
-          subtitle: 'The 6 digits from your authenticator app.',
+          subtitle: 'We emailed a 6-digit code to ${widget.store.userEmail}.',
           onBack: () => widget.store.setAuthStage(
             _isSignUpPath ? AuthFlowStage.createAccount : AuthFlowStage.signIn,
           ),
         ),
         const SizedBox(height: 20),
+        if (_useRecoveryCode)
+          TextField(
+            controller: _recoveryInputCtrl,
+            textCapitalization: TextCapitalization.characters,
+            decoration: const InputDecoration(hintText: 'XXXX-XXXX-XXXX'),
+          )
+        else
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: List.generate(6, (i) {
@@ -469,43 +528,103 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         const SizedBox(height: 20),
         PrimaryButton(
           label: 'Verify',
-          onPressed: () {
-            final code = _otpCtrls.map((ctrl) => ctrl.text).join();
-            if (!_sixDigitsPattern.hasMatch(code)) {
-              _showError(
-                'Enter all 6 digits',
-                'Type the 6-digit code from your authenticator app.',
-                onClosed: () {
-                  for (final ctrl in _otpCtrls) {
-                    ctrl.clear();
+          onPressed: _busy
+              ? null
+              : () async {
+                  void clearCode() {
+                    for (final ctrl in _otpCtrls) {
+                      ctrl.clear();
+                    }
+                    _recoveryInputCtrl.clear();
+                    if (!_useRecoveryCode) {
+                      _otpFocusNodes.first.requestFocus();
+                    }
                   }
-                  _otpFocusNodes.first.requestFocus();
+
+                  final String code;
+                  if (_useRecoveryCode) {
+                    code = _recoveryInputCtrl.text.trim().toUpperCase();
+                    if (code.replaceAll(RegExp(r'[^A-Z0-9]'), '').length != 12) {
+                      _showError(
+                        'Check the recovery code',
+                        'A recovery code looks like XXXX-XXXX-XXXX.',
+                        onClosed: clearCode,
+                      );
+                      return;
+                    }
+                  } else {
+                    code = _otpCtrls.map((ctrl) => ctrl.text).join();
+                    if (!_sixDigitsPattern.hasMatch(code)) {
+                      _showError(
+                        'Enter all 6 digits',
+                        'Type the 6-digit code from your email.',
+                        onClosed: clearCode,
+                      );
+                      return;
+                    }
+                  }
+
+                  setState(() => _busy = true);
+                  final error = await widget.store.verifyCode(code);
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  if (error != null) {
+                    _showError('Code not accepted', error, onClosed: clearCode);
+                    return;
+                  }
+                  // Sign-up: show the recovery codes first. Sign-in on a computer goes
+                  // straight in. Sign-in on a phone still runs its setup step.
+                  final isDesktop = MediaQuery.of(context).size.width >= 760;
+                  widget.store.setAuthStage(
+                    _isSignUpPath
+                        ? AuthFlowStage.recoveryCode
+                        : (isDesktop
+                            ? AuthFlowStage.authenticated
+                            : AuthFlowStage.setupDevice),
+                  );
                 },
-              );
-              return;
-            }
-            widget.store.setAuthStage(
-              _isSignUpPath
-                  ? AuthFlowStage.recoveryCode
-                  : AuthFlowStage.setupDevice,
-            );
-          },
         ),
         const SizedBox(height: 12),
         Center(
           child: TextButton(
-            onPressed: () =>
-                widget.store.setAuthStage(AuthFlowStage.recoveryCode),
+            onPressed: _busy
+                ? null
+                : () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    setState(() => _busy = true);
+                    final error = await widget.store.resendCode();
+                    if (!mounted) return;
+                    setState(() => _busy = false);
+                    if (error != null) {
+                      _showError('Could not send the code', error);
+                    } else {
+                      messenger.showSnackBar(
+                        const SnackBar(content: Text('A new code was emailed to you.')),
+                      );
+                    }
+                  },
             child: Text(
-              'Use a recovery code',
+              'Resend code',
               style: TextStyle(color: c.blue, fontWeight: FontWeight.w600),
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        const PrivacyNoteRow(
-          text:
-              'If you have another device on this account, it will ask you to approve this one next.',
+        Center(
+          child: TextButton(
+            onPressed: () => setState(() {
+              _useRecoveryCode = !_useRecoveryCode;
+              for (final ctrl in _otpCtrls) {
+                ctrl.clear();
+              }
+              _recoveryInputCtrl.clear();
+            }),
+            child: Text(
+              _useRecoveryCode
+                  ? 'Use the 6-digit email code instead'
+                  : 'Lost access to your email? Use a recovery code',
+              style: TextStyle(color: c.blue, fontWeight: FontWeight.w600),
+            ),
+          ),
         ),
       ],
     );
@@ -529,7 +648,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Recovery code',
+                'Recovery codes (each works once)',
                 style: TextStyle(fontSize: 13, color: c.secondaryLabel),
               ),
               const SizedBox(height: 6),
@@ -640,7 +759,10 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               );
               return;
             }
-            widget.store.setAuthStage(AuthFlowStage.setupDevice);
+            final isDesktop = MediaQuery.of(context).size.width >= 760;
+            widget.store.setAuthStage(
+              isDesktop ? AuthFlowStage.authenticated : AuthFlowStage.setupDevice,
+            );
           },
         ),
       ],
@@ -965,6 +1087,39 @@ class _SwitchTile extends StatelessWidget {
           const SizedBox(width: 10),
           MindSyncSwitch(value: value, onChanged: onChanged),
         ],
+      ),
+    );
+  }
+}
+
+/// A password box with an eye button that shows or hides the text.
+class _PasswordField extends StatefulWidget {
+  const _PasswordField({required this.controller, required this.hintText});
+
+  final TextEditingController controller;
+  final String hintText;
+
+  @override
+  State<_PasswordField> createState() => _PasswordFieldState();
+}
+
+class _PasswordFieldState extends State<_PasswordField> {
+  bool _visible = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: widget.controller,
+      obscureText: !_visible,
+      enableSuggestions: false,
+      autocorrect: false,
+      decoration: InputDecoration(
+        hintText: widget.hintText,
+        suffixIcon: IconButton(
+          tooltip: _visible ? 'Hide password' : 'Show password',
+          icon: Icon(_visible ? Icons.visibility_off_outlined : Icons.visibility_outlined),
+          onPressed: () => setState(() => _visible = !_visible),
+        ),
       ),
     );
   }

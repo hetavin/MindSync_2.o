@@ -23,6 +23,17 @@ class Settings:
     signin_max_failures: int = 5       # failed sign-ins allowed inside the window
     signin_window_s: float = 900.0
     serpapi_key: str | None = None      # SerpAPI key, used by the web.search tool
+    code_ttl_s: float = 600.0           # emailed sign-in code lifetime
+    code_resend_s: float = 60.0         # minimum wait between codes for one account
+    code_max_attempts: int = 5          # wrong tries before a new code is needed
+    smtp_host: str | None = None        # e.g. smtp.gmail.com
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None
+    smtp_starttls: bool = True          # False only for a local test server
+    brevo_api_key: str | None = None    # Brevo HTTPS API key; preferred over SMTP when set
+    email_from: str | None = None       # sender address verified in Brevo
     database_url: str | None = None    # PostgreSQL URL; None means SQLite at db_path
     database_schema: str | None = None  # tests only: isolates each test's PostgreSQL tables
     policy_path: Path = BACKEND_DIR / "app" / "policy_rules.json"
@@ -64,5 +75,13 @@ def load_settings(data_dir: str | os.PathLike | None = None) -> Settings:
         data_dir=root,
         db_path=root / "mindsync.db",
         serpapi_key=os.environ.get("MINDSYNC_SERPAPI_KEY") or None,
+        smtp_host=os.environ.get("MINDSYNC_SMTP_HOST") or None,
+        smtp_port=int(os.environ.get("MINDSYNC_SMTP_PORT") or 587),
+        smtp_user=os.environ.get("MINDSYNC_SMTP_USER") or None,
+        smtp_password=os.environ.get("MINDSYNC_SMTP_PASSWORD") or None,
+        smtp_from=os.environ.get("MINDSYNC_SMTP_FROM") or None,
+        smtp_starttls=(os.environ.get("MINDSYNC_SMTP_STARTTLS", "true").lower() != "false"),
+        brevo_api_key=os.environ.get("BREVO_API_KEY") or None,
+        email_from=os.environ.get("EMAIL_FROM") or None,
         database_url=os.environ.get("DATABASE_URL") or None,
     )

@@ -6,6 +6,14 @@ import 'package:mindsync/engine/models.dart';
 import 'package:mindsync/main.dart';
 import 'package:mindsync/state/mind_sync_store.dart';
 import 'package:mindsync/theme/mindsync_theme.dart';
+import 'package:mindsync/services/mindsync_api.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+/// A store whose server calls are answered locally, so tests never use the network.
+MindSyncStore _offlineStore() => MindSyncStore(
+      api: MindSyncApi(client: MockClient((_) async => http.Response('{}', 200))),
+    )..authStage = AuthFlowStage.welcome;
 
 void main() {
   group('ExecutionEngine & PolicyGate', () {
@@ -155,7 +163,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final store = MindSyncStore();
+      final store = _offlineStore()..authStage = AuthFlowStage.authenticated;
       await tester.pumpWidget(MindSyncApp(store: store));
       await tester.pumpAndSettle();
 
@@ -197,10 +205,14 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final store = MindSyncStore();
+      final store = _offlineStore();
       await tester.pumpWidget(MindSyncApp(store: store));
       await tester.pumpAndSettle();
 
+      // A new app starts at the welcome screen, not on the home screen.
+      expect(find.text('Tell any of your\ndevices what to do'), findsOneWidget);
+      store.setAuthStage(AuthFlowStage.authenticated);
+      await tester.pumpAndSettle();
       expect(find.text('What should I do?'), findsOneWidget);
       expect(find.text('Teach'), findsOneWidget);
 

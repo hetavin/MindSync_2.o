@@ -34,13 +34,17 @@ git-ignored.
 | Variable | Purpose |
 | --- | --- |
 | `MINDSYNC_SERPAPI_KEY` | SerpAPI key. Needed for the `web.search` tool, which searches Google through SerpAPI. Without it, `web.search` fails with "not configured". |
+| `BREVO_API_KEY`, `EMAIL_FROM` | Brevo API key and the sender address verified in Brevo. Used to email sign-in codes. Brevo is preferred when both are set. |
+| `MINDSYNC_SMTP_HOST`, `MINDSYNC_SMTP_PORT`, `MINDSYNC_SMTP_USER`, `MINDSYNC_SMTP_PASSWORD`, `MINDSYNC_SMTP_FROM` | SMTP server for sign-in codes, used when Brevo is not set. Port 587 uses STARTTLS; port 465 uses SSL. `MINDSYNC_SMTP_STARTTLS=false` only for a local test server. |
+
+Without a mail setting, sign-up still creates the account, but sign-in codes cannot be sent and the API says so.
 
 ## Deploy on Render
 
 The repository root has `render.yaml`, a Render Blueprint for this folder.
 
 1. In Render, choose New > Blueprint and connect the GitHub repository.
-2. Set the secret value `MINDSYNC_SERPAPI_KEY` if you use web search.
+2. Set the secret values `MINDSYNC_SERPAPI_KEY` (web search) and `BREVO_API_KEY` plus `EMAIL_FROM` (sign-in codes).
 3. Apply. The service starts with `uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT`, checks `/v1/health`, and keeps the SQLite database on a persistent disk mounted at `/var/data`.
 
 The disk needs a paid instance type. Without one, the database is lost on every restart.
@@ -53,8 +57,9 @@ python -m unittest discover -s tests -t .
 ```
 
 Covers plan validation, the policy gate, the runner (retries, timeouts, approvals,
-cancel, resume, budgets) and the HTTP API (sign-in and TOTP, recovery codes, throttling,
-path confinement, `http.get` allowlist, cross-account isolation, teach-once, devices).
+cancel, resume, budgets), the HTTP API (emailed sign-in codes, recovery codes, throttling,
+path confinement, `http.get` allowlist, cross-account isolation, teach-once, devices) and
+mail sending (Brevo with a mocked transport, SMTP configuration).
 
 ## API (all under `/v1`)
 
@@ -63,8 +68,9 @@ Routes that need a session send `Authorization: Bearer <token>`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Liveness. |
-| POST | `/auth/signup` | Create an account. Returns the TOTP secret, `otpauth://` URI and 8 recovery codes once. |
-| POST | `/auth/signin` | Email, password and a 6-digit authenticator code, or a single-use recovery code. Returns a session token. Throttled after repeated failures. |
+| POST | `/auth/signup` | Create an account and email a 6-digit code. Returns the 8 recovery codes once, and `code_sent`. |
+| POST | `/auth/code/send` | Email and password. Emails a new 6-digit code. Refused within 60 seconds of the last one (429). |
+| POST | `/auth/signin` | Email, password and the emailed 6-digit code, or a single-use recovery code. A code works once, expires after 10 minutes, and is dropped after 5 wrong tries. Returns a session token. Throttled after repeated failures. |
 | POST | `/auth/signout` | End the current session. |
 | GET | `/me` | Current account. |
 | PUT | `/me/allowed-domains` | Set the hosts `http.get` may call. |

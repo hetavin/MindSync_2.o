@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../engine/execution_engine.dart';
 import '../engine/mind_sync_nlu.dart';
 import '../engine/models.dart';
+import '../services/mindsync_api.dart';
 
 enum AuthFlowStage {
+  restoring,
   authenticated,
   welcome,
   createAccount,
@@ -16,19 +19,162 @@ enum AuthFlowStage {
 }
 
 class MindSyncStore extends ChangeNotifier {
-  MindSyncStore() {
+  MindSyncStore({MindSyncApi? api}) : api = api ?? MindSyncApi() {
     _engine = ExecutionEngine(registry: _buildToolRegistry());
   }
 
   late final ExecutionEngine _engine;
   final MindSyncNlu _nlu = MindSyncNlu();
 
+  /// Server connection. Accounts and sessions live on the backend.
+  final MindSyncApi api;
+
   // Auth & onboarding
-  AuthFlowStage authStage = AuthFlowStage.authenticated;
+  AuthFlowStage authStage = AuthFlowStage.restoring;
   String userEmail = '';
+  /// Recovery codes from sign-up, one per line. Shown once, then never again.
   String recoveryCode = '';
   String currentDeviceName = '';
   bool isPhoneMode = false;
+
+  /// Set after sign-in. Sent as the bearer token on account requests.
+  String? sessionToken;
+  /// Shown on the welcome screen when the saved session could not be restored.
+  String? authNotice;
+
+  // Kept only between the password step and the code step. Never stored.
+  String _pendingPassword = '';
+
+  static const _tokenKey = 'mindsync.session_token';
+  static const _emailKey = 'mindsync.session_email';
+
+  Future<SharedPreferences> get _prefs => SharedPreferences.getInstance();
+
+  /// Runs once at startup. Restores the saved session if the server still accepts it.
+  Future<void> restoreSession() async {
+    try {
+      final prefs = await _prefs;
+      final token = prefs.getString(_tokenKey);
+      if (token == null || token.isEmpty) {
+        authStage = AuthFlowStage.welcome;
+        return;
+      }
+      try {
+        final me = await api.me(token);
+        sessionToken = token;
+        userEmail = (me['email'] as String?) ?? prefs.getString(_emailKey) ?? '';
+        authNotice = null;
+        authStage = AuthFlowStage.authenticated;
+      } on ApiException catch (e) {
+        if (e.statusCode == 401) {
+          await _clearSavedSession();
+          authNotice = 'Your session ended. Sign in again.';
+        } else {
+          // Keep the saved token: the server may just be waking up.
+          authNotice = e.message;
+        }
+        authStage = AuthFlowStage.welcome;
+      }
+    } catch (_) {
+      authNotice = 'Could not reach the MindSync server. Check your internet connection.';
+      authStage = AuthFlowStage.welcome;
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _saveSession(String token) async {
+    final prefs = await _prefs;
+    await prefs.setString(_tokenKey, token);
+    await prefs.setString(_emailKey, userEmail);
+  }
+
+  /// Best effort: a storage problem must not keep the user signed in on screen.
+  Future<void> _clearSavedSession() async {
+    try {
+      final prefs = await _prefs;
+      await prefs.remove(_tokenKey);
+      await prefs.remove(_emailKey);
+    } catch (_) {
+      // Nothing else to do here.
+    }
+  }
+
+  /// Step 1 of sign-up: creates the account on the server.
+  /// Returns an error message to show, or null when the next step can start.
+  Future<String?> beginSignUp({required String email, required String password}) async {
+    try {
+      final result = await api.signUp(email: email, password: password);
+      userEmail = email;
+      _pendingPassword = password;
+      recoveryCode = result.recoveryCodes.join('\n');
+      notifyListeners();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
+  }
+
+  /// Step 1 of sign-in: checks the password and emails a code.
+  /// Returns an error message to show, or null when the code step can start.
+  Future<String?> beginSignIn({required String email, required String password}) async {
+    userEmail = email;
+    _pendingPassword = password;
+    return resendCode();
+  }
+
+  /// Emails a new code to the account on the code step. Returns an error message, or null.
+  Future<String?> resendCode() async {
+    try {
+      await api.sendCode(email: userEmail, password: _pendingPassword);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
+  }
+
+  /// Last step of sign-in or sign-up: checks the 6-digit code and starts a session.
+  /// Returns an error message to show, or null when signed in.
+  Future<String?> verifyCode(String code) async {
+    try {
+      final token = await api.signIn(email: userEmail, password: _pendingPassword, code: code);
+      sessionToken = token;
+      _pendingPassword = '';
+      authNotice = null;
+      await _saveSession(token);
+      notifyListeners();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
+  }
+
+  /// Ends the session on the server and returns to the welcome screen.
+  Future<void> signOut() async {
+    final token = sessionToken;
+    // The screen changes first, so a slow or failed server call never keeps the user signed in.
+    sessionToken = null;
+    _pendingPassword = '';
+    recoveryCode = '';
+    authNotice = null;
+    authStage = AuthFlowStage.welcome;
+    notifyListeners();
+
+    if (token != null) {
+      try {
+        await api.signOut(token);
+      } catch (_) {
+        // The server session expires on its own; the local one is already cleared.
+      }
+    }
+    await _clearSavedSession();
+  }
 
   // Theme & Settings
   ThemeMode themeMode = ThemeMode.system;

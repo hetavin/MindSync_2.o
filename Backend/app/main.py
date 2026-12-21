@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
@@ -20,12 +21,14 @@ from .engine.policy import PolicyEngine
 from .engine.runner import RunEnv
 from .engine.tools import ToolRegistry
 from .engine.tools_builtin import default_registry
+from .mailer import EmailError, Mailer, build_mailer, sign_in_code_email
 from .schemas import (
     AllowedDomainsIn,
     DecisionIn,
     DeviceApproveIn,
     DeviceIn,
     RunIn,
+    SendCodeIn,
     SignInIn,
     SignUpIn,
     TeachIn,
@@ -54,11 +57,13 @@ def normalize_phrase(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
 
 
-def create_app(settings: Settings | None = None, registry: ToolRegistry | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, registry: ToolRegistry | None = None,
+               mailer: Mailer | None = None) -> FastAPI:
     settings = settings or load_settings()
     store = Store(settings.db_path, database_url=settings.database_url, schema=settings.database_schema)
     policy = PolicyEngine.from_file(settings.policy_path)
     registry = registry or default_registry()
+    mailer = mailer or build_mailer(settings)
 
     app = FastAPI(title="MindSync backend", version="0.1.0")
 
@@ -169,30 +174,67 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
     def health():
         return {"status": "ok"}
 
+    def email_code_hash(account_id: str, code: str) -> str:
+        return security.sha256_hex(f"{account_id}:{code}")
+
+    def issue_email_code(account_id: str, email: str, now: float) -> None:
+        """Make a new 6-digit code, store only its hash, and email it."""
+        active = store.email_code(account_id)
+        if active and active["sent_at"] > now - settings.code_resend_s:
+            raise RateLimited("a code was sent a moment ago; wait a minute and try again")
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        store.put_email_code(account_id, email_code_hash(account_id, code), now + settings.code_ttl_s, now)
+        subject, body = sign_in_code_email(code, max(1, int(settings.code_ttl_s // 60)))
+        try:
+            mailer.send(email, subject, body)
+        except EmailError as exc:
+            # Nothing reached the user, so drop the code and let them ask again straight away.
+            store.delete_email_code(account_id)
+            raise HTTPException(503, str(exc))
+
     @app.post("/v1/auth/signup", status_code=201)
     def signup(body: SignUpIn):
         if store.account_by_email(body.email):
             raise HTTPException(409, "an account with this email already exists")
         account_id = uuid.uuid4().hex
-        secret = security.new_totp_secret()
         codes = security.new_recovery_codes()
+        now = time.time()
         store.create_account(
             account_id=account_id,
             email=body.email,
             password_hash=security.hash_password(body.password),
-            totp_secret=secret,
+            totp_secret="",  # column kept for existing databases; no longer used
             recovery_hashes=[security.hash_recovery(c) for c in codes],
             allowed_domains=[],
-            now=time.time(),
+            now=now,
         )
+        # The account exists even if mail fails; the app can ask for a new code.
+        code_sent = True
+        try:
+            issue_email_code(account_id, body.email, now)
+        except HTTPException:
+            code_sent = False
         return {
             "account_id": account_id,
             "email": body.email,
-            "totp_secret": secret,
-            "otpauth_uri": security.otpauth_uri(secret, body.email),
+            "code_sent": code_sent,
             "recovery_codes": codes,
-            "note": "Add the secret to an authenticator app. The recovery codes are shown only once.",
+            "note": "A 6-digit code was emailed to you. The recovery codes are shown only once.",
         }
+
+    @app.post("/v1/auth/code/send")
+    def send_code(body: SendCodeIn):
+        email = body.email.strip().lower()
+        now = time.time()
+        key = security.sha256_hex("signin:" + email)
+        if store.count_login_failures(key, now - settings.signin_window_s) >= settings.signin_max_failures:
+            raise HTTPException(429, "too many failed sign-in attempts; try again later")
+        acc = store.account_by_email(email)
+        if acc is None or not security.verify_password(body.password, acc["password_hash"]):
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid email or password")
+        issue_email_code(acc["id"], acc["email"], now)
+        return {"sent": True, "expires_in": int(settings.code_ttl_s)}
 
     @app.post("/v1/auth/signin")
     def signin(body: SignInIn):
@@ -206,10 +248,9 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if ok:
             code = body.code.strip()
             if re.fullmatch(r"\d{6}", code):
-                step = security.verify_totp(acc["totp_secret"], code, now, last_step=acc["last_totp_step"])
-                ok = step is not None
-                if ok:
-                    store.update_account(acc["id"], last_totp_step=step)
+                ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
+                if not ok:
+                    store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
             else:
                 h = security.hash_recovery(code)
                 ok = h in acc["recovery_hashes"]

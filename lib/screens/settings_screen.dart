@@ -1034,7 +1034,7 @@ class _PhoneAccountPage extends StatelessWidget {
                     label: 'Sign out of this device',
                     onPressed: () {
                       closeFlow(context);
-                      store.setAuthStage(AuthFlowStage.welcome);
+                      store.signOut();
                     },
                   ),
                   const SizedBox(height: 10),
@@ -1319,7 +1319,7 @@ class _PhoneSecurityPage extends StatelessWidget {
                     label: 'Sign out of all devices',
                     onPressed: () {
                       closeFlow(context);
-                      store.setAuthStage(AuthFlowStage.welcome);
+                      store.signOut();
                     },
                   ),
                 ],

@@ -102,6 +102,39 @@ class Store:
             row = c.execute("SELECT COUNT(*) AS n FROM login_failures WHERE key = ? AND ts >= ?", (key, since)).fetchone()
         return int(row["n"])
 
+    # ---- emailed sign-in codes (one active code per account) ----------------
+
+    def put_email_code(self, account_id: str, code_hash: str, expires_at: float, now: float) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO email_codes (account_id, code_hash, expires_at, attempts, sent_at)"
+                " VALUES (?, ?, ?, 0, ?)"
+                " ON CONFLICT (account_id) DO UPDATE SET code_hash = excluded.code_hash,"
+                " expires_at = excluded.expires_at, attempts = 0, sent_at = excluded.sent_at",
+                (account_id, code_hash, expires_at, now),
+            )
+
+    def email_code(self, account_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM email_codes WHERE account_id = ?", (account_id,)).fetchone()
+        return dict(row) if row else None
+
+    def consume_email_code(self, account_id: str, code_hash: str, now: float) -> bool:
+        # One DELETE decides the match, so a code works once even under parallel requests.
+        with self.tx() as c:
+            cur = c.execute("DELETE FROM email_codes WHERE account_id = ? AND code_hash = ? AND expires_at >= ?",
+                            (account_id, code_hash, now))
+            return cur.rowcount > 0
+
+    def delete_email_code(self, account_id: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM email_codes WHERE account_id = ?", (account_id,))
+
+    def record_wrong_email_code(self, account_id: str, max_attempts: int) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE email_codes SET attempts = attempts + 1 WHERE account_id = ?", (account_id,))
+            c.execute("DELETE FROM email_codes WHERE account_id = ? AND attempts >= ?", (account_id, max_attempts))
+
     # ---- daily budgets ------------------------------------------------------
 
     def try_consume(self, account_id: str, name: str, day: str, limit: int) -> bool:

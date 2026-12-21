@@ -125,6 +125,14 @@ CREATE TABLE IF NOT EXISTS devices (
     approved_by TEXT,
     created_at  REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS email_codes (
+    account_id  TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    code_hash   TEXT NOT NULL,
+    expires_at  REAL NOT NULL,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    sent_at     REAL NOT NULL
+);
 """
 
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
