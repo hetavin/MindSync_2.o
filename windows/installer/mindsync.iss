@@ -3,7 +3,7 @@
 ; Run `flutter build windows --release` first.
 
 #define MyAppName "MindSync"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppExeName "mindsync.exe"
 
 [Setup]

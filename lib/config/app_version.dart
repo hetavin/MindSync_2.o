@@ -2,4 +2,4 @@
 /// installer version (windows/installer/mindsync.iss) and the pubspec version.
 /// Then set the same number as MINDSYNC_APP_LATEST_<PLATFORM> on the server, so
 /// installed copies show the update notice in Settings.
-const String kAppVersion = '1.0.0';
+const String kAppVersion = '1.0.1';
