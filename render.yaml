@@ -1,0 +1,26 @@
+# Render Blueprint for the MindSync backend (Backend/ folder).
+# In Render: New > Blueprint > connect hetavin/MindSync_2.o > apply.
+# A persistent disk needs a paid instance type (starter or higher).
+
+services:
+  - type: web
+    name: mindsync-backend
+    runtime: python
+    rootDir: Backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT
+    healthCheckPath: /v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: MINDSYNC_DATA_DIR
+        value: /var/data
+      - key: MINDSYNC_GOOGLE_CSE_KEY
+        sync: false
+      - key: MINDSYNC_GOOGLE_CSE_CX
+        sync: false
+    disk:
+      name: mindsync-data
+      mountPath: /var/data
+      sizeGB: 1

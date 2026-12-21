@@ -36,6 +36,16 @@ git-ignored.
 | `MINDSYNC_GOOGLE_CSE_KEY` | Google Custom Search API key. Needed for the `web.search` tool. Without it, `web.search` fails with "not configured". |
 | `MINDSYNC_GOOGLE_CSE_CX` | Google Programmable Search engine id, used with the key above. |
 
+## Deploy on Render
+
+The repository root has `render.yaml`, a Render Blueprint for this folder.
+
+1. In Render, choose New > Blueprint and connect the GitHub repository.
+2. Set the two secret values `MINDSYNC_GOOGLE_CSE_KEY` and `MINDSYNC_GOOGLE_CSE_CX` if you use web search.
+3. Apply. The service starts with `uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT`, checks `/v1/health`, and keeps the SQLite database on a persistent disk mounted at `/var/data`.
+
+The disk needs a paid instance type. Without one, the database is lost on every restart.
+
 ## Tests
 
 ```
