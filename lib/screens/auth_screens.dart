@@ -78,6 +78,27 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
 
   bool _isValidEmail(String value) => _emailPattern.hasMatch(value);
 
+  /// The server says the sign-up is over: show why, then go to the step that fits.
+  /// Returns false when the sign-up is still going, so the caller shows its normal error.
+  bool _showSignUpEnded(String message) {
+    if (!_isSignUpPath) return false;
+    switch (widget.store.lastAuthStatus) {
+      case 404:
+        // Nothing is waiting for this email: start the sign-up again.
+        _showError('Start again', message,
+            onClosed: () => widget.store.setAuthStage(AuthFlowStage.createAccount));
+        return true;
+      case 409:
+        // The account was already created (an earlier answer was lost): sign in instead.
+        _isSignUpPath = false;
+        _showError('Account already created', message,
+            onClosed: () => widget.store.setAuthStage(AuthFlowStage.signIn));
+        return true;
+      default:
+        return false;
+    }
+  }
+
   void _confirmSignOut() {
     final c = context.msColors;
     showDialog<bool>(
@@ -599,7 +620,9 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   if (!mounted) return;
                   setState(() => _busy = false);
                   if (error != null) {
-                    _showError('Code not accepted', error, onClosed: clearCode);
+                    if (!_showSignUpEnded(error)) {
+                      _showError('Code not accepted', error, onClosed: clearCode);
+                    }
                     return;
                   }
                   // Sign-up: show the recovery codes first. Sign-in on a computer goes
@@ -625,7 +648,9 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     if (!mounted) return;
                     setState(() => _busy = false);
                     if (error != null) {
-                      _showError('Could not send the code', error);
+                      if (!_showSignUpEnded(error)) {
+                        _showError('Could not send the code', error);
+                      }
                     } else {
                       messenger.showSnackBar(
                         const SnackBar(content: Text('A new code was emailed to you.')),

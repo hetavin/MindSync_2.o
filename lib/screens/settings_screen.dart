@@ -303,6 +303,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
+/// Asks for the password, makes new recovery codes, and shows them once. The old codes stop working.
+Future<void> showRegenerateRecoveryCodes(BuildContext context, MindSyncStore store) async {
+  final passwordCtrl = TextEditingController();
+  final password = await showDialog<String>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('New recovery codes'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('The codes you have now stop working. Confirm with your password.'),
+          const SizedBox(height: 12),
+          TextField(
+            controller: passwordCtrl,
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            decoration: const InputDecoration(hintText: 'Password'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(passwordCtrl.text),
+          child: const Text('Create codes'),
+        ),
+      ],
+    ),
+  );
+  passwordCtrl.dispose();
+  if (password == null || password.isEmpty || !context.mounted) return;
+
+  final error = await store.regenerateRecoveryCodes(password);
+  if (!context.mounted) return;
+  if (error != null) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+    return;
+  }
+  final codes = store.recoveryCode;
+  await showDialog<void>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Your new recovery codes'),
+      content: SelectableText(
+        '$codes\n\nEach code works once. Save them now: they are not shown again.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(),
+          child: const Text('Done'),
+        ),
+      ],
+    ),
+  );
+  store.finishRecoveryCodes();
+}
+
 class _SettingsRowTile extends StatelessWidget {
   const _SettingsRowTile({
     required this.iconBg,
@@ -684,6 +746,13 @@ class _DesktopAccountPanel extends StatelessWidget {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
                 }
               },
+            ),
+            const SizedBox(width: 10),
+            SecondaryButton(
+              expanded: false,
+              height: 40,
+              label: 'New recovery codes',
+              onPressed: () => showRegenerateRecoveryCodes(context, store),
             ),
             const SizedBox(width: 10),
             DestructiveSoftButton(
@@ -1330,11 +1399,20 @@ class _PhoneSecurityPage extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
+                  SecondaryButton(
+                    label: 'New recovery codes',
+                    onPressed: () => showRegenerateRecoveryCodes(context, store),
+                  ),
+                  const SizedBox(height: 10),
                   DestructiveSoftButton(
                     label: 'Sign out of all devices',
-                    onPressed: () {
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
                       closeFlow(context);
-                      store.signOut();
+                      final error = await store.signOutEverywhere();
+                      if (error != null) {
+                        messenger.showSnackBar(SnackBar(content: Text(error)));
+                      }
                     },
                   ),
                 ],
