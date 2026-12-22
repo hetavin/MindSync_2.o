@@ -106,7 +106,7 @@ class MindSyncApi {
     await _post('/v1/auth/signup/resend', {'email': email, 'password': password});
   }
 
-  /// Checks the password and emails a new 6-digit sign-in code.
+  /// For an account whose email is not verified yet: checks the password and emails a new 6-digit code.
   Future<void> sendCode({required String email, required String password}) async {
     await _post('/v1/auth/code/send', {'email': email, 'password': password});
   }

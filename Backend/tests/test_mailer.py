@@ -77,8 +77,8 @@ class SelectionTests(unittest.TestCase):
 
 class MessageTests(unittest.TestCase):
     def test_code_email_states_the_code_and_the_expiry(self):
-        subject, body = code_email("sign-in", "048213", 10)
-        self.assertEqual(subject, "Your MindSync sign-in code")
+        subject, body = code_email("email verification", "048213", 10)
+        self.assertEqual(subject, "Confirm your MindSync email")
         self.assertIn("code is 048213.", body)
         self.assertIn("expires in 10 minutes", body)
 

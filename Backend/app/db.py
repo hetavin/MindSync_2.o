@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS devices (
     created_at  REAL NOT NULL
 );
 
--- No longer written: sign-in always needs an emailed code. Kept so existing databases still open.
+-- One row for each account whose email is not verified yet (older accounts). Sign-up verifies before it creates the account.
 CREATE TABLE IF NOT EXISTS email_verifications (
     account_id  TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     created_at  REAL NOT NULL

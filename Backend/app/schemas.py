@@ -74,7 +74,8 @@ class ResetPasswordIn(_Strict):
 class SignInIn(_Strict):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=256)
-    # Empty on the first request: the server then emails a code. Send the 6-digit code (or a recovery code) to finish.
+    # Only an account whose email is not verified yet needs this: the first request then emails a code
+    # and answers 403, and the second request sends the 6-digit code to finish. Other accounts ignore it.
     code: str = Field(default="", max_length=32)
 
 

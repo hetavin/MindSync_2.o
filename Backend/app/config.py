@@ -24,7 +24,7 @@ class Settings:
     signin_max_failures: int = 10      # failed attempts (password or code) allowed per email inside the window
     signin_window_s: float = 900.0
     serpapi_key: str | None = None      # SerpAPI key, used by the web.search tool
-    code_ttl_s: float = 600.0           # emailed sign-in code lifetime
+    code_ttl_s: float = 600.0           # emailed code lifetime
     code_resend_s: float = 60.0         # minimum wait between codes for one account
     code_max_attempts: int = 5          # wrong tries before a new code is needed
     smtp_host: str | None = None        # e.g. smtp.gmail.com

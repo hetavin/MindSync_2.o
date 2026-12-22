@@ -108,7 +108,8 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if session is None or session["expires_at"] < time.time():
             return None
         acc = store.account(session["account_id"])
-        if acc is None:
+        if acc is None or store.is_unverified(acc["id"]):
+            # An account must verify its email before it gets into the app, even with an older session.
             return None
         return Account(acc["id"], acc["email"], tuple(acc["allowed_domains"]))
 
@@ -384,15 +385,18 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if not check_password(acc, body.password):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid email or password")
-        issue_email_code(acc["id"], acc["email"], now, "sign-in")
+        if not store.is_unverified(acc["id"]):
+            raise HTTPException(409, "this email is already verified. Sign in with your password.")
+        issue_email_code(acc["id"], acc["email"], now, "email verification")
         return {"sent": True, "expires_in": int(settings.code_ttl_s)}
 
     @app.post("/v1/auth/signin")
     def signin(body: SignInIn):
-        """Every sign-in needs the password and an emailed code (or a recovery code).
+        """Signs in with the password. An account with a verified email gets its session at once.
 
-        The first request has no code: the server emails one and answers 403. The second request
-        sends the code and gets the session. A code can be used once.
+        An account whose email is not verified yet (only older accounts) must prove the address first.
+        Its first request emails a code and answers 403; the second request sends that code, which then
+        marks the email verified. A recovery code does not count for that step.
         """
         email = body.email.strip().lower()
         now = time.time()
@@ -403,22 +407,24 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if not check_password(acc, body.password):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid email or password")
+        if not store.is_unverified(acc["id"]):
+            token, expires = start_session(acc["id"], now)
+            return {"token": token, "expires_at": iso(expires)}
         code = body.code.strip()
         if not code:
             try:
-                issue_email_code(acc["id"], acc["email"], now, "sign-in")
+                issue_email_code(acc["id"], acc["email"], now, "email verification")
             except RateLimited:
                 pass  # a code from the last minute is still valid; the user needs no new one
-            raise HTTPException(403, "email code required")
-        if re.fullmatch(r"\d{6}", code):
-            ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
-            if not ok:
-                store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
-        else:
-            ok = store.consume_recovery_code(acc["id"], security.hash_recovery(code))
-        if not ok:
+            raise HTTPException(403, "this email is not verified yet. We emailed a 6-digit code to it. Enter the code to finish signing in.")
+        if not re.fullmatch(r"\d{6}", code):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid code")
+        if not store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now):
+            store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid code")
+        store.mark_verified(acc["id"])
         token, expires = start_session(acc["id"], now)
         return {"token": token, "expires_at": iso(expires)}
 
@@ -441,9 +447,11 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         acc = store.account_by_email(email)
         code = body.code.strip()
         ok = False
+        by_email = False
         if acc is not None:
             if re.fullmatch(r"\d{6}", code):
                 ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
+                by_email = ok
                 if not ok:
                     store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
             else:
@@ -452,6 +460,8 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid code")
         store.update_account(acc["id"], password_hash=security.hash_password(body.new_password))
+        if by_email:
+            store.mark_verified(acc["id"])  # the emailed code proves the address belongs to this account
         store.delete_sessions(acc["id"])
         return {"changed": True}
 

@@ -41,7 +41,7 @@ void main() {
     expect(session.recoveryCodes, ['AAAA-BBBB-CCCC', 'DDDD-EEEE-FFFF']);
   });
 
-  test('sign in returns the session token once the code is sent', () async {
+  test('sign in returns the session token', () async {
     final api = apiWith((request) {
       expect(request.url.path, '/v1/auth/signin');
       expect(request.body, contains('"code":"123456"'));
@@ -53,8 +53,8 @@ void main() {
     expect(token, 'tok-1');
   });
 
-  test('sign in without a code is answered with 403, so the app asks for the code', () async {
-    final api = apiWith((_) => http.Response('{"detail":"email code required"}', 403));
+  test('an email that is not verified yet is answered with 403, so the app asks for the code', () async {
+    final api = apiWith((_) => http.Response('{"detail":"this email is not verified yet"}', 403));
 
     expect(
       () => api.signIn(email: 'a@example.com', password: 'pw-long-enough'),

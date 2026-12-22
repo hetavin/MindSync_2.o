@@ -176,8 +176,9 @@ class MindSyncStore extends ChangeNotifier {
     }
   }
 
-  /// Step 1 of sign-in: checks the password. The server then emails a code and answers 403,
-  /// which moves the app to the code step. Returns an error message to show, or null for that case.
+  /// Sign-in, step 1: checks the password. A verified email gets its session here. An email that is
+  /// not verified yet gets a code by email and a 403, which moves the app to the code step.
+  /// Returns an error message to show, or null when the password was right (signed in, or code step next).
   Future<String?> beginSignIn({required String email, required String password}) async {
     userEmail = email;
     _pendingPassword = password;

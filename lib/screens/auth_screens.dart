@@ -19,7 +19,6 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
   final _passwordCtrl = TextEditingController();
   final _deviceNameCtrl = TextEditingController();
   final _passwordConfirmCtrl = TextEditingController();
-  final _recoveryInputCtrl = TextEditingController();
   final _resetCodeCtrl = TextEditingController();
   final _newPasswordCtrl = TextEditingController();
   final _newPasswordRepeatCtrl = TextEditingController();
@@ -31,8 +30,6 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
   bool _isSignUpPath = false;
   /// True while a sign-up, sign-in or code check is waiting for the server.
   bool _busy = false;
-  /// Sign-in with a recovery code instead of the 6-digit app code.
-  bool _useRecoveryCode = false;
 
   static final RegExp _emailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
   static final RegExp _sixDigitsPattern = RegExp(r'^\d{6}$');
@@ -43,7 +40,6 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
     _passwordCtrl.dispose();
     _deviceNameCtrl.dispose();
     _passwordConfirmCtrl.dispose();
-    _recoveryInputCtrl.dispose();
     _resetCodeCtrl.dispose();
     _newPasswordCtrl.dispose();
     _newPasswordRepeatCtrl.dispose();
@@ -362,14 +358,13 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     return;
                   }
                   _isSignUpPath = true;
-                  _useRecoveryCode = false;
                   widget.store.setAuthStage(AuthFlowStage.secondStepCode);
                 },
         ),
         const SizedBox(height: 14),
         const PrivacyNoteRow(
           icon: Icons.shield_outlined,
-          text: 'Next you add a second step, so a stolen password is not enough.',
+          text: 'Next: a 6-digit code is emailed to you. Your account is created once you enter it.',
         ),
         const SizedBox(height: 16),
         Center(
@@ -425,7 +420,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         ),
         const SizedBox(height: 18),
         PrimaryButton(
-          label: _busy ? 'Sending code...' : 'Continue',
+          label: _busy ? 'Signing in...' : 'Continue',
           onPressed: _busy
               ? null
               : () async {
@@ -451,6 +446,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               );
               return;
             }
+                  final desktop = MediaQuery.of(context).size.width >= 760;
                   setState(() => _busy = true);
                   final error = await widget.store.beginSignIn(
                     email: email,
@@ -462,8 +458,13 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     _showError('Could not sign in', error);
                     return;
                   }
-                  // The password was right. The server has emailed a code, so the code step comes next.
                   _isSignUpPath = false;
+                  if (widget.store.sessionToken != null) {
+                    // A verified email signs in with the password alone. Same next step as after a code.
+                    widget.store.setAuthStage(desktop ? AuthFlowStage.authenticated : AuthFlowStage.setupDevice);
+                    return;
+                  }
+                  // The email is not verified yet. The server has emailed a code, so the code step comes next.
                   widget.store.setAuthStage(AuthFlowStage.secondStepCode);
                 },
         ),
@@ -471,7 +472,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         if (!isDesktop) ...[
           const PrivacyNoteRow(
             icon: Icons.shield_outlined,
-            text: 'Next: a 6-digit code sent to your email.',
+            text: 'If your email is not verified yet, we will email you a 6-digit code to confirm it.',
           ),
           const SizedBox(height: 14),
           const MindSyncCard(
@@ -519,22 +520,15 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
       children: [
         BackHeader(
           backLabel: 'Back',
-          title: 'Enter your code',
+          title: _isSignUpPath ? 'Enter your code' : 'Verify your email',
           subtitle: _isSignUpPath
               ? 'If ${widget.store.userEmail} is a new address, we emailed a 6-digit code to it.'
-              : 'We emailed a 6-digit code to ${widget.store.userEmail}.',
+              : 'Your email is not verified yet. We emailed a 6-digit code to ${widget.store.userEmail}. Enter it to finish signing in.',
           onBack: () => widget.store.setAuthStage(
             _isSignUpPath ? AuthFlowStage.createAccount : AuthFlowStage.signIn,
           ),
         ),
         const SizedBox(height: 20),
-        if (_useRecoveryCode)
-          TextField(
-            controller: _recoveryInputCtrl,
-            textCapitalization: TextCapitalization.characters,
-            decoration: const InputDecoration(hintText: 'XXXX-XXXX-XXXX'),
-          )
-        else
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: List.generate(6, (i) {
@@ -583,33 +577,17 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     for (final ctrl in _otpCtrls) {
                       ctrl.clear();
                     }
-                    _recoveryInputCtrl.clear();
-                    if (!_useRecoveryCode) {
-                      _otpFocusNodes.first.requestFocus();
-                    }
+                    _otpFocusNodes.first.requestFocus();
                   }
 
-                  final String code;
-                  if (_useRecoveryCode) {
-                    code = _recoveryInputCtrl.text.trim().toUpperCase();
-                    if (code.replaceAll(RegExp(r'[^A-Z0-9]'), '').length != 12) {
-                      _showError(
-                        'Check the recovery code',
-                        'A recovery code looks like XXXX-XXXX-XXXX.',
-                        onClosed: clearCode,
-                      );
-                      return;
-                    }
-                  } else {
-                    code = _otpCtrls.map((ctrl) => ctrl.text).join();
-                    if (!_sixDigitsPattern.hasMatch(code)) {
-                      _showError(
-                        'Enter all 6 digits',
-                        'Type the 6-digit code from your email.',
-                        onClosed: clearCode,
-                      );
-                      return;
-                    }
+                  final code = _otpCtrls.map((ctrl) => ctrl.text).join();
+                  if (!_sixDigitsPattern.hasMatch(code)) {
+                    _showError(
+                      'Enter all 6 digits',
+                      'Type the 6-digit code from your email.',
+                      onClosed: clearCode,
+                    );
+                    return;
                   }
 
                   final desktop = MediaQuery.of(context).size.width >= 760;
@@ -659,25 +637,6 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   },
             child: Text(
               'Resend code',
-              style: TextStyle(color: c.blue, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
-        // A recovery code cannot be used during sign-up: those codes are only made once the account exists.
-        if (!_isSignUpPath)
-        Center(
-          child: TextButton(
-            onPressed: () => setState(() {
-              _useRecoveryCode = !_useRecoveryCode;
-              for (final ctrl in _otpCtrls) {
-                ctrl.clear();
-              }
-              _recoveryInputCtrl.clear();
-            }),
-            child: Text(
-              _useRecoveryCode
-                  ? 'Use the 6-digit email code instead'
-                  : 'Lost access to your email? Use a recovery code',
               style: TextStyle(color: c.blue, fontWeight: FontWeight.w600),
             ),
           ),

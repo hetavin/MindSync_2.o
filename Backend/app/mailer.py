@@ -1,4 +1,4 @@
-"""Sends email over SMTP. Used for the 6-digit sign-in codes."""
+"""Sends email over SMTP. Used for the 6-digit codes."""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ class SmtpMailer:
                 server.send_message(message)
         except (smtplib.SMTPException, OSError) as exc:
             # Keep the detail server-side; the message must not reveal credentials.
-            raise EmailError("The sign-in code could not be sent. Try again in a minute.") from exc
+            raise EmailError("The code could not be sent. Try again in a minute.") from exc
 
 
 class BrevoMailer:
@@ -83,10 +83,10 @@ class BrevoMailer:
                     headers={"api-key": self.api_key, "accept": "application/json"},
                 )
         except httpx.HTTPError as exc:
-            raise EmailError("The sign-in code could not be sent. Try again in a minute.") from exc
+            raise EmailError("The code could not be sent. Try again in a minute.") from exc
         if response.status_code not in (200, 201):
             # Brevo's error text can name the sender or key; keep it in the server log only.
-            raise EmailError("The sign-in code could not be sent. Try again in a minute.")
+            raise EmailError("The code could not be sent. Try again in a minute.")
 
 
 def build_mailer(settings: Settings) -> Mailer:
@@ -97,7 +97,7 @@ def build_mailer(settings: Settings) -> Mailer:
 
 CODE_PURPOSES = {
     "sign-up": ("Confirm your MindSync email", "sign-up"),
-    "sign-in": ("Your MindSync sign-in code", "sign-in"),
+    "email verification": ("Confirm your MindSync email", "email verification"),
     "password reset": ("Your MindSync password reset code", "password reset"),
 }
 

@@ -10,8 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// A fake server that behaves like the backend's auth endpoints.
 ///
 /// [signUpEndedStatus] makes the sign-up verify and resend calls answer like a finished or missing sign-up
-/// (404 = nothing waiting, 409 = account already created).
-MindSyncApi fakeServer({String validCode = '123456', String token = 'tok-1', int? signUpEndedStatus}) {
+/// (404 = nothing waiting, 409 = account already created). [unverified] makes sign-in ask for the email code
+/// first, as it does for an account whose email is not verified yet.
+MindSyncApi fakeServer({
+  String validCode = '123456',
+  String token = 'tok-1',
+  int? signUpEndedStatus,
+  bool unverified = false,
+}) {
   return MindSyncApi(
     baseUrl: 'https://example.test',
     client: MockClient((request) async {
@@ -50,8 +56,9 @@ MindSyncApi fakeServer({String validCode = '123456', String token = 'tok-1', int
         case '/v1/auth/code/send':
           return http.Response('{"sent":true,"expires_in":600}', 200);
         case '/v1/auth/signin':
+          if (!unverified) return http.Response('{"token":"$token"}', 200);
           if (body['code'] == '' || body['code'] == null) {
-            return http.Response('{"detail":"email code required"}', 403);
+            return http.Response('{"detail":"this email is not verified yet"}', 403);
           }
           if (body['code'] == validCode) return http.Response('{"token":"$token"}', 200);
           return http.Response('{"detail":"invalid code"}', 401);
@@ -116,13 +123,20 @@ void main() {
     expect(prefs.getString('mindsync.session_token'), isNull);
   });
 
-  test('sign in always goes to the code step after the password', () async {
+  test('a verified email signs in with the password alone', () async {
     SharedPreferences.setMockInitialValues({});
     final store = MindSyncStore(api: fakeServer())..authStage = AuthFlowStage.signIn;
 
-    // The password is right: no error and no session yet. The server has emailed a code.
-    final afterPassword = await store.beginSignIn(email: 'a@example.com', password: 'correct horse battery');
-    expect(afterPassword, isNull);
+    expect(await store.beginSignIn(email: 'a@example.com', password: 'correct horse battery'), isNull);
+    expect(store.sessionToken, 'tok-1');  // no code step and no code email
+  });
+
+  test('an email that is not verified yet gets a code before it gets a session', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = MindSyncStore(api: fakeServer(unverified: true))..authStage = AuthFlowStage.signIn;
+
+    // The password is right, but the email must be verified first: the code step comes next.
+    expect(await store.beginSignIn(email: 'a@example.com', password: 'correct horse battery'), isNull);
     expect(store.sessionToken, isNull);
 
     expect(await store.verifyCode('000000'), 'invalid code');
