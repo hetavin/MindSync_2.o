@@ -278,6 +278,11 @@ class MindSyncStore extends ChangeNotifier {
     }
   }
 
+  /// Forgets the password typed for a sign-up or sign-in that is no longer in progress.
+  void dropPendingPassword() {
+    _pendingPassword = '';
+  }
+
   /// Keeps a new session: saves it, loads the devices and starts the live connection.
   Future<void> _adoptSession(String token) async {
     sessionToken = token;

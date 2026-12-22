@@ -88,7 +88,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         // The account was already created (an earlier answer was lost): sign in instead.
         _isSignUpPath = false;
         _showError('Account already created', message,
-            onClosed: () => widget.store.setAuthStage(AuthFlowStage.signIn));
+            onClosed: () => _openForm(AuthFlowStage.signIn, signUp: false));
         return true;
       default:
         return false;
@@ -258,16 +258,14 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         PrimaryButton(
           label: 'Create an account',
           onPressed: () {
-            _isSignUpPath = true;
-            widget.store.setAuthStage(AuthFlowStage.createAccount);
+            _openForm(AuthFlowStage.createAccount, signUp: true);
           },
         ),
         const SizedBox(height: 10),
         SecondaryButton(
           label: 'I already have an account',
           onPressed: () {
-            _isSignUpPath = false;
-            widget.store.setAuthStage(AuthFlowStage.signIn);
+            _openForm(AuthFlowStage.signIn, signUp: false);
           },
         ),
       ],
@@ -281,7 +279,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
       children: [
         BackHeader(
           backLabel: 'Back',
-          onBack: () => widget.store.setAuthStage(AuthFlowStage.welcome),
+          onBack: () => _openForm(AuthFlowStage.welcome, signUp: false),
         ),
         const SizedBox(height: 8),
         const MindSyncLogoBadge(size: 24, fontSize: 15),
@@ -370,8 +368,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         Center(
           child: TextButton(
             onPressed: () {
-              _isSignUpPath = false;
-              widget.store.setAuthStage(AuthFlowStage.signIn);
+              _openForm(AuthFlowStage.signIn, signUp: false);
             },
             child: Text(
               'Already have an account? Sign in',
@@ -500,8 +497,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         Center(
           child: TextButton(
             onPressed: () {
-              _isSignUpPath = true;
-              widget.store.setAuthStage(AuthFlowStage.createAccount);
+              _openForm(AuthFlowStage.createAccount, signUp: true);
             },
             child: Text(
               'New here? Create an account',
@@ -524,7 +520,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
           subtitle: _isSignUpPath
               ? 'If ${widget.store.userEmail} is a new address, we emailed a 6-digit code to it.'
               : 'Your email is not verified yet. We emailed a 6-digit code to ${widget.store.userEmail}. Enter it to finish signing in.',
-          onBack: () => widget.store.setAuthStage(
+          onBack: () => _leaveCodeStep(
             _isSignUpPath ? AuthFlowStage.createAccount : AuthFlowStage.signIn,
           ),
         ),
@@ -643,6 +639,23 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         ),
       ],
     );
+  }
+
+  /// Opens another form. The typed email and passwords do not carry over: a password typed for
+  /// sign-up must not appear on the sign-in form, and the other way round.
+  void _openForm(AuthFlowStage stage, {required bool signUp}) {
+    _isSignUpPath = signUp;
+    _passwordCtrl.clear();
+    _passwordConfirmCtrl.clear();
+    widget.store.dropPendingPassword();
+    widget.store.setAuthStage(stage);
+  }
+
+  /// Leaves the code step for its form. The text typed there stays, but the password kept
+  /// for the request is forgotten.
+  void _leaveCodeStep(AuthFlowStage stage) {
+    widget.store.dropPendingPassword();
+    widget.store.setAuthStage(stage);
   }
 
   /// Moves between the six code boxes. A pasted code fills the boxes from this one on.

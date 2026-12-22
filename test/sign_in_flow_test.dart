@@ -66,4 +66,54 @@ void main() {
     expect(find.text('Verify your email'), findsOneWidget);
     expect(find.textContaining('Lost access'), findsNothing);  // recovery codes are not accepted here
   });
+
+  testWidgets('a password typed on sign-up does not show up on the sign-in form', (tester) async {
+    tester.view.physicalSize = const Size(400, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    SharedPreferences.setMockInitialValues({});
+
+    final store = MindSyncStore(api: serverFor(verified: true))..authStage = AuthFlowStage.welcome;
+    await tester.pumpWidget(MindSyncApp(store: store));
+    await tester.pumpAndSettle();
+    store.setAuthStage(AuthFlowStage.createAccount);
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'new@example.com');
+    await tester.enterText(fields.at(1), 'secret phrase 123');
+    await tester.enterText(fields.at(2), 'secret phrase 123');
+    await tester.tap(find.text('Already have an account? Sign in'));
+    await tester.pumpAndSettle();
+
+    for (final field in tester.widgetList<TextField>(find.byType(TextField))) {
+      expect(field.controller!.text, isNot(contains('secret phrase')));
+    }
+  });
+
+  group('forgetting a password', () {
+  test('a password kept for a code is not sent once the code step is left', () async {
+    SharedPreferences.setMockInitialValues({});
+    final sent = <Map<String, dynamic>>[];
+    final api = MindSyncApi(
+      baseUrl: 'https://example.test',
+      client: MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        sent.add(body);
+        // The first request gets the code step; later requests with a code are refused.
+        if ((body['code'] as String? ?? '').isEmpty) {
+          return http.Response('{"detail":"this email is not verified yet"}', 403);
+        }
+        return http.Response('{"detail":"invalid code"}', 401);
+      }),
+    );
+    final store = MindSyncStore(api: api);
+    await store.beginSignIn(email: 'a@example.com', password: 'correct horse battery');
+    expect(sent.last['password'], 'correct horse battery');
+
+    store.dropPendingPassword();
+    await store.verifyCode('123456');
+    expect(sent.last['password'], '');
+  });
+  });
 }
