@@ -199,8 +199,56 @@ void main() {
     expect(find.text('Connection problem'), findsOneWidget);
     expect(find.textContaining('If your account was created, sign in with your password'), findsOneWidget);
     expect(find.text('Sign in instead'), findsNothing);
+    expect(find.textContaining('If you already have an account'), findsNothing);
     final values = [for (final f in tester.widgetList<TextField>(find.byType(TextField))) f.controller!.text];
     expect(values, ['1', '2', '3', '4', '5', '6']);
+  });
+
+  testWidgets('a sign-up code the server refuses says to sign in instead if the account exists', (tester) async {
+    final api = MindSyncApi(
+      baseUrl: 'https://example.test',
+      client: MockClient((request) async {
+        if (request.url.path == '/v1/auth/signup') {
+          return http.Response('{"email":"a@example.com","code_sent":true,"expires_in":600,"note":"..."}', 201);
+        }
+        return http.Response('{"detail":"invalid email, password or code"}', 401);
+      }),
+    );
+    final store = await openSignUpCodeStep(tester, api);
+
+    await tester.enterText(find.byType(TextField).first, '123456');
+    await tester.pump();
+    await tester.tap(find.text('Verify'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Code not accepted'), findsOneWidget);
+    expect(
+      find.text('invalid email, password or code\n\nIf you already have an account, sign in instead.'),
+      findsOneWidget,
+    );
+    expect(store.authStage, AuthFlowStage.secondStepCode);
+  });
+
+  testWidgets('a refused resend on the sign-up code step gets the same sign-in line', (tester) async {
+    final api = MindSyncApi(
+      baseUrl: 'https://example.test',
+      client: MockClient((request) async {
+        if (request.url.path == '/v1/auth/signup') {
+          return http.Response('{"email":"a@example.com","code_sent":true,"expires_in":600,"note":"..."}', 201);
+        }
+        return http.Response('{"detail":"invalid email or password"}', 401);
+      }),
+    );
+    await openSignUpCodeStep(tester, api);
+
+    await tester.tap(find.text('Resend code'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Could not send the code'), findsOneWidget);
+    expect(
+      find.text('invalid email or password\n\nIf you already have an account, sign in instead.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets('the recovery-code step asks for the codes to be kept before it goes on', (tester) async {

@@ -90,6 +90,14 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
     return true;
   }
 
+  /// The text of a sign-up code error. Any server answer also gets a line pointing to sign-in: a finished
+  /// sign-up answers a wrong password the same way as one that never started, so the line covers both
+  /// without saying which applies. A connection problem already says to sign in, so it is left alone.
+  String _signUpCodeMessage(String error) {
+    if (!_isSignUpPath || widget.store.lastAuthStatus == 0) return error;
+    return '$error\n\nIf you already have an account, sign in instead.';
+  }
+
   void _confirmSignOut() {
     final c = context.msColors;
     showDialog<bool>(
@@ -609,7 +617,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                         // No usable answer: the code may still have worked, so the typed code stays.
                         _showError('Connection problem', error);
                       } else {
-                        _showError('Code not accepted', error, onClosed: clearCode);
+                        _showError('Code not accepted', _signUpCodeMessage(error), onClosed: clearCode);
                       }
                     }
                     return;
@@ -641,7 +649,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     setState(() => _busy = false);
                     if (error != null) {
                       if (!_showSignUpEnded()) {
-                        _showError('Could not send the code', error);
+                        _showError('Could not send the code', _signUpCodeMessage(error));
                       }
                     } else {
                       messenger.showSnackBar(
