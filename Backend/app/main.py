@@ -47,7 +47,9 @@ from .store import Store
 RELAY_TIMEOUT_S = 20.0  # how long a phone waits for a computer to answer
 log = logging.getLogger("mindsync.auth")
 NO_SIGN_UP_WAITING = "no sign-up is waiting for this email. Start again, or sign in if you already finished."
-ACCOUNT_ALREADY_CREATED = "this account was already created. Sign in with your password and emailed code."
+ACCOUNT_ALREADY_CREATED = "this account was already created. Sign in with your password."
+CODE_NO_LONGER_USABLE = "that code can no longer be used. Ask for a new code."
+CODE_EXPIRED = "that code has expired. Ask for a new code."
 
 
 @dataclass(frozen=True)
@@ -235,6 +237,15 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
     def pending_code_hash(email: str, code: str) -> str:
         return security.sha256_hex(f"pending:{email}:{code}")
 
+    def email_code_refusal(account_id: str, now: float) -> str:
+        """Why the account's email code was refused: it was used up, it expired, or the code was wrong."""
+        row = store.email_code(account_id)
+        if row is None:
+            return CODE_NO_LONGER_USABLE  # dropped after too many wrong tries, or already used
+        if row["expires_at"] < now:
+            return CODE_EXPIRED
+        return "invalid code"
+
     def issue_email_code(account_id: str, email: str, now: float, purpose: str) -> None:
         """Make a new 6-digit code for an account, store only its hash, and email it."""
         active = store.email_code(account_id)
@@ -324,10 +335,10 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             raise HTTPException(401, "invalid code")
         if pending["code_hash"] == "":
             store.add_login_failure(key, now)
-            raise HTTPException(401, "that code can no longer be used. Ask for a new code.")
+            raise HTTPException(401, CODE_NO_LONGER_USABLE)
         if pending["expires_at"] < now:
             store.add_login_failure(key, now)
-            raise HTTPException(401, "that code has expired. Ask for a new code.")
+            raise HTTPException(401, CODE_EXPIRED)
         if not store.consume_pending_signup(email, pending_code_hash(email, code), now):
             store.record_wrong_pending_code(email, settings.code_max_attempts)
             store.add_login_failure(key, now)
@@ -423,7 +434,7 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if not store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now):
             store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
             store.add_login_failure(key, now)
-            raise HTTPException(401, "invalid code")
+            raise HTTPException(401, email_code_refusal(acc["id"], now))
         store.mark_verified(acc["id"])
         token, expires = start_session(acc["id"], now)
         return {"token": token, "expires_at": iso(expires)}
@@ -448,17 +459,19 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         code = body.code.strip()
         ok = False
         by_email = False
+        detail = "invalid code"
         if acc is not None:
             if re.fullmatch(r"\d{6}", code):
                 ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
                 by_email = ok
                 if not ok:
                     store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
+                    detail = email_code_refusal(acc["id"], now)
             else:
                 ok = store.consume_recovery_code(acc["id"], security.hash_recovery(code))
         if not ok:
             store.add_login_failure(key, now)
-            raise HTTPException(401, "invalid code")
+            raise HTTPException(401, detail)
         store.update_account(acc["id"], password_hash=security.hash_password(body.new_password))
         if by_email:
             store.mark_verified(acc["id"])  # the emailed code proves the address belongs to this account

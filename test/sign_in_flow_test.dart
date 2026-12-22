@@ -91,6 +91,44 @@ void main() {
     }
   });
 
+  testWidgets('the sign-up code step offers sign-in for an address that already has an account', (tester) async {
+    tester.view.physicalSize = const Size(400, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    SharedPreferences.setMockInitialValues({});
+
+    // The server answers a sign-up the same way for every address, so no code is sent for an existing account.
+    final api = MindSyncApi(
+      baseUrl: 'https://example.test',
+      client: MockClient((request) async {
+        if (request.url.path == '/v1/auth/signup') {
+          return http.Response('{"email":"a@example.com","code_sent":true,"expires_in":600,"note":"..."}', 201);
+        }
+        return http.Response('{"detail":"not found"}', 404);
+      }),
+    );
+    final store = MindSyncStore(api: api)..authStage = AuthFlowStage.welcome;
+    await tester.pumpWidget(MindSyncApp(store: store));
+    await tester.pumpAndSettle();
+    store.setAuthStage(AuthFlowStage.createAccount);
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'a@example.com');
+    await tester.enterText(fields.at(1), 'correct horse battery');
+    await tester.enterText(fields.at(2), 'correct horse battery');
+    await tester.tap(find.text('Create account'));
+    await tester.pumpAndSettle();
+    expect(store.authStage, AuthFlowStage.secondStepCode);
+
+    await tester.tap(find.text('Already have an account? Sign in'));
+    await tester.pumpAndSettle();
+    expect(store.authStage, AuthFlowStage.signIn);
+    for (final field in tester.widgetList<TextField>(find.byType(TextField))) {
+      expect(field.controller!.text, isNot(contains('correct horse')));
+    }
+  });
+
   group('forgetting a password', () {
   test('a password kept for a code is not sent once the code step is left', () async {
     SharedPreferences.setMockInitialValues({});

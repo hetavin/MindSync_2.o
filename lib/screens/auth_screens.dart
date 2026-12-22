@@ -637,6 +637,17 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
             ),
           ),
         ),
+        // An address that already has an account gets no code. Such a user needs to sign in instead.
+        if (_isSignUpPath)
+          Center(
+            child: TextButton(
+              onPressed: _busy ? null : () => _openForm(AuthFlowStage.signIn, signUp: false),
+              child: Text(
+                'Already have an account? Sign in',
+                style: TextStyle(color: c.blue, fontWeight: FontWeight.w500),
+              ),
+            ),
+          ),
       ],
     );
   }

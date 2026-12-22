@@ -139,7 +139,7 @@ class Store:
             row = c.execute("SELECT COUNT(*) AS n FROM login_failures WHERE key = ? AND ts >= ?", (key, since)).fetchone()
         return int(row["n"])
 
-    # ---- emailed sign-in codes (one active code per account) ----------------
+    # ---- emailed codes (one active code per account) ------------------------
 
     def put_email_code(self, account_id: str, code_hash: str, expires_at: float, now: float) -> None:
         with self.tx() as c:

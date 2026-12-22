@@ -168,7 +168,7 @@ class MindSyncStore extends ChangeNotifier {
         // The answer was lost, so the account may have been created with this code and its
         // recovery codes never reached the app. Signing in still works; new codes can be made.
         return 'The connection dropped before the answer arrived. If your account was created, sign in with your '
-            'password and the emailed code. You can then make new recovery codes in Settings.';
+            'password. You can then make new recovery codes in Settings.';
       }
       return e.message;
     } catch (_) {

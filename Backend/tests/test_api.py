@@ -317,8 +317,21 @@ class CodeLimitTests(ApiTestCase):
         code = self.mailer.code_for("ivy2@example.com")
         for _ in range(self.settings.code_max_attempts):
             self.assertEqual(self.client.post("/v1/auth/signin", json={**body, "code": wrong_code(code)}).status_code, 401)
-        self.assertEqual(self.client.post("/v1/auth/signin", json={**body, "code": code}).status_code, 401)
+        burned = self.client.post("/v1/auth/signin", json={**body, "code": code})
+        self.assertEqual(burned.status_code, 401)
+        self.assertIn("new code", burned.json()["detail"])
 
+
+    def test_an_expired_sign_in_code_says_so(self):
+        data = self.unverified_account("ivy3@example.com")
+        body = {"email": "ivy3@example.com", "password": PASSWORD}
+        self.assertEqual(self.client.post("/v1/auth/signin", json=body).status_code, 403)
+        # The emailed code has run out: store it as already expired.
+        Store(self.settings.db_path, database_url=self.settings.database_url,
+              schema=self.settings.database_schema).put_email_code(data["account_id"], "unused", 0.0, time.time())
+        res = self.client.post("/v1/auth/signin", json={**body, "code": "000000"})
+        self.assertEqual(res.status_code, 401)
+        self.assertIn("expired", res.json()["detail"])
 
 class ExpiredCodeTests(ApiTestCase):
     overrides = {"code_ttl_s": -1.0}  # every code is already expired when it is sent
