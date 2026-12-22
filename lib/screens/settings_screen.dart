@@ -194,6 +194,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => _pushSubpage(
                 context,
                 GoogleScreen(baseUrl: store.api.baseUrl, token: store.sessionToken ?? ''),
+                fullWindow: true,
               ),
             ),
           ),
@@ -226,8 +227,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  void _pushSubpage(BuildContext context, Widget page) {
-    openFlow<void>(context, (_) => page);
+  /// [fullWindow] is set only for the Google page, which needs the whole window.
+  void _pushSubpage(BuildContext context, Widget page, {bool fullWindow = false}) {
+    openFlow<void>(context, (_) => page, fullWindow: fullWindow);
   }
 
   Widget _buildDesktop(BuildContext context) {
@@ -734,20 +736,6 @@ class _DesktopAccountPanel extends StatelessWidget {
                 ],
               );
             }),
-          ),
-        ),
-        const SizedBox(height: 18),
-        const SectionLabel('GOOGLE', uppercase: true),
-        MindSyncCard(
-          child: ListTile(
-            leading: Icon(Icons.cloud_outlined, color: c.secondaryLabel),
-            title: const Text('Google', style: TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: const Text('Gmail, Contacts and Calendar'),
-            trailing: Icon(Icons.chevron_right_rounded, color: c.secondaryLabel),
-            onTap: () => openFlow<void>(
-              context,
-              (_) => GoogleScreen(baseUrl: store.api.baseUrl, token: store.sessionToken ?? ''),
-            ),
           ),
         ),
         const SizedBox(height: 18),

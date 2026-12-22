@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../engine/chat_turn.dart';
 import '../engine/execution_engine.dart';
 import '../engine/mind_sync_nlu.dart';
 import '../engine/models.dart';
@@ -707,6 +708,138 @@ class MindSyncStore extends ChangeNotifier {
       webLookupsEnabled: webLookupsEnabled,
       searchScopeLabel: scope,
       forcedDeviceId: forcedDeviceId,
+    );
+  }
+
+  // ---- chat ------------------------------------------------------------------------------
+
+  /// The chat transcript for this session. It lives in the store so it survives switching tabs.
+  final List<ChatMessage> chatMessages = [];
+  bool chatBusy = false;
+
+  /// The only tools chat may run. Each step is checked against this list and the argument shape it needs.
+  static const _chatTools = {'app.open', 'system.lock'};
+
+  void clearChat() {
+    chatMessages.clear();
+    notifyListeners();
+  }
+
+  /// Send one chat message. The server reads it and returns a plan. The chat shows the plan JSON, then the answer.
+  /// A desktop plan runs through the same path as the command bar, so the policy gate and the Runs list apply.
+  Future<void> sendChat(String text) async {
+    final message = text.trim();
+    if (message.isEmpty || chatBusy) return;
+    chatMessages.add(ChatMessage(role: ChatRole.user, text: message));
+    chatBusy = true;
+    notifyListeners();
+    try {
+      final token = sessionToken;
+      if (token == null) throw ApiException(401, 'Sign in again to use chat.');
+      final reply = await api.chat(message, token: token);
+      chatMessages.addAll(_chatAnswers(message, reply));
+    } on ApiException catch (e) {
+      chatMessages.add(ChatMessage(role: ChatRole.assistant, text: e.message));
+    } finally {
+      chatBusy = false;
+      notifyListeners();
+    }
+  }
+
+  List<ChatMessage> _chatAnswers(String text, ChatReply reply) {
+    ChatMessage say(String value, {List<ChatResult> results = const [], String? query}) =>
+        ChatMessage(role: ChatRole.assistant, text: value, results: results, query: query);
+    ChatMessage planMessage(Map<String, dynamic> plan) =>
+        ChatMessage(role: ChatRole.assistant, text: 'Plan', planJson: prettyPlanJson(plan));
+
+    final plan = reply.plan;
+    final shownPlan = plan == null ? const <ChatMessage>[] : [planMessage(plan)];
+
+    switch (reply.kind) {
+      case 'results':
+        return [...shownPlan, say(reply.text, results: reply.results, query: reply.query)];
+      case 'local_time':
+        final now = DateTime.now();
+        final hh = now.hour.toString().padLeft(2, '0');
+        final mm = now.minute.toString().padLeft(2, '0');
+        return [say('It is $hh:$mm on this device.')];
+      case 'desktop':
+        return [...shownPlan, say(_runChatPlan(reply.text, plan))];
+      case 'help':
+        // Without the model on the server, the command bar's rules can still open an app or lock the PC.
+        if (!reply.nluAvailable) {
+          final fallback = _chatRulesFallback(text);
+          if (fallback != null) return [planMessage(fallback.plan), say(fallback.text)];
+        }
+        return [say(reply.text)];
+      default:
+        return [say(reply.text)];
+    }
+  }
+
+  /// Checks a server plan before anything runs: one step, an allowed tool, and the argument shape that tool needs.
+  /// Returns the normalised step, or null when the plan is refused.
+  ({String goal, String tool, Map<String, dynamic> args})? _checkChatPlan(Map<String, dynamic>? plan) {
+    if (plan == null || plan['plan_version'] != '1') return null;
+    final steps = plan['steps'];
+    if (steps is! List || steps.length != 1 || steps.first is! Map) return null;
+    final step = Map<String, dynamic>.from(steps.first as Map);
+    final tool = step['tool'];
+    if (tool is! String || !_chatTools.contains(tool)) return null;
+    final rawArgs = step['args'];
+    final args = rawArgs is Map ? Map<String, dynamic>.from(rawArgs) : <String, dynamic>{};
+    final Map<String, dynamic> checked;
+    if (tool == 'system.lock') {
+      checked = {'confirm': true};
+    } else {
+      final name = args['name'];
+      if (name is! String || name.trim().isEmpty) return null;
+      checked = {'name': name.trim()};
+    }
+    final goal = plan['goal'] is String ? plan['goal'] as String : tool;
+    return (goal: goal, tool: tool, args: checked);
+  }
+
+  String _runChatPlan(String replyText, Map<String, dynamic>? plan) {
+    final step = _checkChatPlan(plan);
+    if (step == null) return 'That action is not available from chat.';
+    final target = selectedTargetDevice;
+    if (target == null) return 'Pick a computer in Devices first, then ask again.';
+    final runnable = ExecutionPlan(
+      goal: step.goal,
+      targetDeviceId: target.id,
+      steps: [PlanStep(id: 's1', tool: step.tool, title: step.goal, args: step.args)],
+    );
+    try {
+      startPlanRun(NluResult(
+        kind: NluOutcomeKind.readyPlan,
+        commandText: step.goal,
+        plan: runnable,
+        targetDevice: target,
+        understoodAs: 'Chat · ${step.goal}',
+      ));
+    } on StateError catch (e) {
+      return e.message;
+    }
+    return '$replyText It runs on ${target.name}. You can follow it in Runs.';
+  }
+
+  /// The command bar's rules, used only for a plan made of the same two safe actions.
+  ({Map<String, dynamic> plan, String text})? _chatRulesFallback(String text) {
+    final nlu = evaluateCommand(text);
+    final plan = nlu.plan;
+    if (nlu.kind != NluOutcomeKind.readyPlan || plan == null) return null;
+    if (!plan.steps.every((s) => _chatTools.contains(s.tool))) return null;
+    final json = planToJson(plan);
+    try {
+      startPlanRun(nlu);
+    } on StateError catch (e) {
+      return (plan: json, text: e.message);
+    }
+    return (
+      plan: json,
+      text: 'Done with the built-in rules: ${nlu.understoodAs ?? plan.goal}. '
+          'The language model is not on this server.',
     );
   }
 

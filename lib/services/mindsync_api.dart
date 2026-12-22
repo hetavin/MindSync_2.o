@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import '../engine/chat_turn.dart';
 import '../services/app_update.dart';
 import 'notification_inbox.dart';
 
@@ -541,6 +542,10 @@ class MindSyncApi {
       securityAlerts: s['security_alerts_enabled'] == true,
     );
   }
+
+  /// One chat message. The server replies with a fixed sentence, search results, or one desktop action.
+  Future<ChatReply> chat(String text, {required String token}) async =>
+      ChatReply.fromJson(await _post('/v1/chat', {'text': text}, token: token));
 
   Future<Map<String, dynamic>> _patch(String path, Map<String, dynamic> body, {String? token}) async =>
       _decode(await _sendWithBody('PATCH', path, body: body, token: token));

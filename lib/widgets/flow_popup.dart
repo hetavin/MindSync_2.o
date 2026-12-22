@@ -8,7 +8,15 @@ import '../theme/mindsync_theme.dart';
 ///
 /// The popup has its own nested [Navigator], so screens that push or replace
 /// pages stay inside it. Use [closeFlow] to close it.
-Future<T?> openFlow<T>(BuildContext context, WidgetBuilder builder) {
+///
+/// Pass [fullWindow] for a screen that is a whole page (the Google page). It opens as a full page
+/// over the app instead of a popup. Other callers keep the popup.
+Future<T?> openFlow<T>(BuildContext context, WidgetBuilder builder, {bool fullWindow = false}) {
+  if (fullWindow) {
+    return Navigator.of(context, rootNavigator: true).push<T>(
+      MaterialPageRoute<T>(builder: builder),
+    );
+  }
   final size = MediaQuery.of(context).size;
   final width = math.min(520.0, size.width - 48);
   final height = math.min(720.0, size.height - 96);

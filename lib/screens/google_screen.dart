@@ -12,6 +12,20 @@ import '../widgets/mindsync_widgets.dart';
 /// Opens Google's sign-in page. Returns false when nothing could open it.
 typedef OpenGooglePage = Future<bool> Function(Uri url);
 
+/// From this window width the page shows the account and the sections side by side.
+const double _wideLayoutWidth = 900;
+
+/// Width of the account and navigation column in the wide layout.
+const double _sidebarWidth = 300;
+
+const _sectionNames = ['Gmail', 'Contacts', 'Calendar'];
+
+const _sectionIcons = [
+  Icons.mail_outline_rounded,
+  Icons.people_outline_rounded,
+  Icons.calendar_today_rounded,
+];
+
 /// Gmail, Contacts and Calendar on the signed-in account. Connects Google in the browser, then lists,
 /// reads, sends and creates. Reached from Settings.
 class GoogleScreen extends StatefulWidget {
@@ -196,167 +210,280 @@ class _GoogleScreenState extends State<GoogleScreen> {
     return Scaffold(
       backgroundColor: c.scaffoldBg,
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const BackHeader(
-                backLabel: 'Settings',
-                title: 'Google',
-                subtitle: 'Gmail, Contacts and Calendar on your Google account.',
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= _wideLayoutWidth;
+            final side = wide ? 28.0 : 16.0;
+            return Padding(
+              padding: EdgeInsets.fromLTRB(side, 16, side, wide ? 24 : 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const BackHeader(
+                    backLabel: 'Settings',
+                    title: 'Google',
+                    subtitle: 'Gmail, Contacts and Calendar on your Google account.',
+                  ),
+                  const SizedBox(height: 16),
+                  Expanded(child: _body(c, status, wide)),
+                ],
               ),
-              const SizedBox(height: 16),
-              ..._body(c, status),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
   }
 
-  List<Widget> _body(MindSyncColors c, GoogleStatus? status) {
-    if (status == null) return [_statusCard(c)];
-    if (!status.connected) return [_connectCard(c, status)];
-    return [
-      MindSyncCard(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              status.googleEmail == null ? 'Connected' : 'Connected as ${status.googleEmail}',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.label),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
+  Widget _body(MindSyncColors c, GoogleStatus? status, bool wide) {
+    if (status == null) return _statusPage(c);
+    if (!status.connected) return _connectPage(c, status);
+    if (wide) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            key: const ValueKey('google-sidebar'),
+            width: _sidebarWidth,
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: 16),
               children: [
-                StatusPill(
-                  text: 'Gmail',
-                  tone: status.gmail ? StatusTone.green : StatusTone.neutral,
-                  icon: status.gmail ? Icons.check_rounded : null,
-                  compact: true,
-                ),
-                StatusPill(
-                  text: 'Contacts',
-                  tone: status.contacts ? StatusTone.green : StatusTone.neutral,
-                  icon: status.contacts ? Icons.check_rounded : null,
-                  compact: true,
-                ),
-                StatusPill(
-                  text: 'Calendar',
-                  tone: status.calendar ? StatusTone.green : StatusTone.neutral,
-                  icon: status.calendar ? Icons.check_rounded : null,
-                  compact: true,
-                ),
+                _accountCard(c, status),
+                const SizedBox(height: 18),
+                const SectionLabel('Sections', uppercase: true),
+                for (var i = 0; i < _sectionNames.length; i++) _navTile(c, i),
               ],
             ),
-            const SizedBox(height: 14),
-            DestructiveSoftButton(label: 'Disconnect Google', height: 44, onPressed: _confirmDisconnect),
-          ],
-        ),
-      ),
-      const SizedBox(height: 16),
-      SegmentedPillBar(
-        items: const ['Gmail', 'Contacts', 'Calendar'],
-        selectedIndex: _section,
-        onChanged: (i) => setState(() => _section = i),
-      ),
-      const SizedBox(height: 16),
-      _sectionFor(status),
-    ];
-  }
-
-  Widget _sectionFor(GoogleStatus status) => switch (_section) {
-        1 => _ContactsSection(key: const ValueKey('contacts'), api: _api, granted: status.contacts),
-        2 => _CalendarSection(key: const ValueKey('calendar'), api: _api, granted: status.calendar),
-        _ => _GmailSection(key: const ValueKey('gmail'), api: _api, granted: status.gmail),
-      };
-
-  Widget _statusCard(MindSyncColors c) {
-    final error = _statusError;
-    if (error == null) {
-      return MindSyncCard(
-        padding: const EdgeInsets.all(16),
-        child: Text('Checking your Google connection…', style: TextStyle(fontSize: 14, color: c.secondaryLabel)),
+          ),
+          const SizedBox(width: 28),
+          Expanded(key: const ValueKey('google-section'), child: _sectionFor(status, wide)),
+        ],
       );
     }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _accountCard(c, status),
+        const SizedBox(height: 12),
+        SegmentedPillBar(
+          items: _sectionNames,
+          selectedIndex: _section,
+          onChanged: (i) => setState(() => _section = i),
+        ),
+        const SizedBox(height: 12),
+        Expanded(key: const ValueKey('google-section'), child: _sectionFor(status, wide)),
+      ],
+    );
+  }
+
+  Widget _accountCard(MindSyncColors c, GoogleStatus status) {
+    final email = status.googleEmail;
     return MindSyncCard(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(error, style: TextStyle(fontSize: 14, color: c.red)),
-          const SizedBox(height: 12),
-          SecondaryButton(label: 'Try again', expanded: false, onPressed: _retryStatus),
+          Text(
+            email == null ? 'Connected' : 'Connected as $email',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.label),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              StatusPill(
+                text: 'Gmail',
+                tone: status.gmail ? StatusTone.green : StatusTone.neutral,
+                icon: status.gmail ? Icons.check_rounded : null,
+                compact: true,
+              ),
+              StatusPill(
+                text: 'Contacts',
+                tone: status.contacts ? StatusTone.green : StatusTone.neutral,
+                icon: status.contacts ? Icons.check_rounded : null,
+                compact: true,
+              ),
+              StatusPill(
+                text: 'Calendar',
+                tone: status.calendar ? StatusTone.green : StatusTone.neutral,
+                icon: status.calendar ? Icons.check_rounded : null,
+                compact: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          DestructiveSoftButton(label: 'Disconnect Google', height: 44, onPressed: _confirmDisconnect),
         ],
       ),
     );
   }
 
-  Widget _connectCard(MindSyncColors c, GoogleStatus status) {
-    return MindSyncCard(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Not connected',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.label),
+  /// One entry of the section navigation in the wide layout.
+  Widget _navTile(MindSyncColors c, int index) {
+    final active = _section == index;
+    final label = _sectionNames[index];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+        key: ValueKey('google-nav-$label'),
+        borderRadius: BorderRadius.circular(999),
+        onTap: () => setState(() => _section = index),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            color: active ? c.blueSelected : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Connect Google to read and send Gmail, manage Contacts and see Calendar events. '
-            'MindSync opens Google in your browser to sign in.',
-            style: TextStyle(fontSize: 13.5, height: 1.35, color: c.secondaryLabel),
-          ),
-          if (!status.configured) ...[
-            const SizedBox(height: 8),
-            Text('Google is not set up on the server yet.', style: TextStyle(fontSize: 13, color: c.red)),
-          ],
-          if (_connecting) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Finish signing in to Google in your browser. MindSync checks again every few seconds.',
-              style: TextStyle(fontSize: 13, height: 1.35, color: c.secondaryLabel),
-            ),
-            if (_pageLink != null) ...[
-              const SizedBox(height: 8),
+          child: Row(
+            children: [
+              Icon(_sectionIcons[index], size: 18, color: active ? c.blue : c.secondaryLabel),
+              const SizedBox(width: 10),
               Text(
-                'Your browser did not open. Copy this link into it:',
-                style: TextStyle(fontSize: 13, color: c.secondaryLabel),
+                label,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? c.blue : c.label,
+                ),
               ),
-              const SizedBox(height: 4),
-              SelectableText(_pageLink!, style: TextStyle(fontSize: 12.5, color: c.blue)),
             ],
-          ],
-          if (_connectError != null) ...[
-            const SizedBox(height: 10),
-            Text(_connectError!, style: TextStyle(fontSize: 13, color: c.red)),
-          ],
-          const SizedBox(height: 14),
-          if (_connecting)
-            SecondaryButton(label: 'Cancel', onPressed: _cancelConnect)
-          else
-            PrimaryButton(
-              label: 'Connect Google',
-              onPressed: status.configured ? _connect : null,
-            ),
-        ],
+          ),
+        ),
       ),
     );
   }
+
+  Widget _sectionFor(GoogleStatus status, bool wide) => switch (_section) {
+        1 => _ContactsSection(key: const ValueKey('contacts'), api: _api, granted: status.contacts),
+        2 => _CalendarSection(key: const ValueKey('calendar'), api: _api, granted: status.calendar),
+        _ => _GmailSection(key: const ValueKey('gmail'), api: _api, granted: status.gmail, wide: wide),
+      };
+
+  /// A full page with its content centred, for the states before the account is connected.
+  Widget _centeredPage(List<Widget> children) => LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 24),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: max(0, constraints.maxHeight - 48)),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Column(mainAxisSize: MainAxisSize.min, children: children),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  Widget _statusPage(MindSyncColors c) {
+    final error = _statusError;
+    if (error == null) {
+      return _centeredPage([
+        Text(
+          'Checking your Google connection…',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 15, color: c.secondaryLabel),
+        ),
+      ]);
+    }
+    return _centeredPage([
+      Text(
+        'Google could not be checked',
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: c.label),
+      ),
+      const SizedBox(height: 10),
+      Text(error, textAlign: TextAlign.center, style: TextStyle(fontSize: 14, height: 1.35, color: c.red)),
+      const SizedBox(height: 18),
+      SecondaryButton(label: 'Try again', expanded: false, onPressed: _retryStatus),
+    ]);
+  }
+
+  Widget _connectPage(MindSyncColors c, GoogleStatus status) => _centeredPage([
+        Container(
+          width: 64,
+          height: 64,
+          decoration: BoxDecoration(color: c.blueSoft, borderRadius: BorderRadius.circular(20)),
+          child: Icon(Icons.cloud_outlined, size: 30, color: c.blue),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          'Not connected',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: c.label, letterSpacing: -0.4),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Connect Google to read and send Gmail, manage Contacts and see Calendar events. '
+          'MindSync opens Google in your browser to sign in.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 14.5, height: 1.4, color: c.secondaryLabel),
+        ),
+        if (!status.configured) ...[
+          const SizedBox(height: 10),
+          Text(
+            'Google is not set up on the server yet.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13.5, color: c.red),
+          ),
+        ],
+        if (_connecting) ...[
+          const SizedBox(height: 14),
+          Text(
+            'Finish signing in to Google in your browser. MindSync checks again every few seconds.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13.5, height: 1.4, color: c.secondaryLabel),
+          ),
+          if (_pageLink != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Your browser did not open. Copy this link into it:',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: c.secondaryLabel),
+            ),
+            const SizedBox(height: 6),
+            SelectableText(
+              _pageLink!,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: c.blue),
+            ),
+          ],
+        ],
+        if (_connectError != null) ...[
+          const SizedBox(height: 14),
+          Text(
+            _connectError!,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 13.5, height: 1.35, color: c.red),
+          ),
+        ],
+        const SizedBox(height: 22),
+        if (_connecting)
+          SecondaryButton(label: 'Cancel', expanded: false, onPressed: _cancelConnect)
+        else
+          PrimaryButton(
+            label: 'Connect Google',
+            expanded: false,
+            onPressed: status.configured ? _connect : null,
+          ),
+      ]);
 }
 
 /// Shown in place of a section whose Google service was not allowed on the consent page.
-Widget _grantNotice(MindSyncColors c, String service) => MindSyncCard(
-      padding: const EdgeInsets.all(14),
-      child: Text(
-        '$service was not allowed on Google. Disconnect Google, then connect it again and allow $service.',
-        style: TextStyle(fontSize: 13.5, height: 1.35, color: c.secondaryLabel),
-      ),
+Widget _grantNotice(MindSyncColors c, String service) => ListView(
+      padding: const EdgeInsets.only(bottom: 24),
+      children: [
+        MindSyncCard(
+          padding: const EdgeInsets.all(14),
+          child: Text(
+            '$service was not allowed on Google. Disconnect Google, then connect it again and allow $service.',
+            style: TextStyle(fontSize: 13.5, height: 1.35, color: c.secondaryLabel),
+          ),
+        ),
+      ],
     );
 
 /// A labelled text field for the forms in the sections.
@@ -378,10 +505,23 @@ Widget _input(
       ),
     );
 
-/// The error line above a section's list.
-Widget _errorLine(MindSyncColors c, String message) => Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(message, style: TextStyle(fontSize: 13, color: c.red)),
+/// The title at the top of a form card.
+Widget _formTitle(MindSyncColors c, String text) => Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Text(text, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: c.label)),
+    );
+
+/// A section's error with a Try again button under it.
+Widget _errorBlock(MindSyncColors c, String message, VoidCallback onRetry) => Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(message, style: TextStyle(fontSize: 13.5, height: 1.35, color: c.red)),
+          const SizedBox(height: 8),
+          SecondaryButton(label: 'Try again', expanded: false, height: 40, onPressed: onRetry),
+        ],
+      ),
     );
 
 /// Splits "a@x.com, b@y.com" into the non-empty parts.
@@ -394,10 +534,13 @@ final _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 // ---- Gmail ----
 
 class _GmailSection extends StatefulWidget {
-  const _GmailSection({super.key, required this.api, required this.granted});
+  const _GmailSection({super.key, required this.api, required this.granted, required this.wide});
 
   final GoogleApi api;
   final bool granted;
+
+  /// True in the side-by-side layout, where a message opens beside the list. On a phone it opens on its own page.
+  final bool wide;
 
   @override
   State<_GmailSection> createState() => _GmailSectionState();
@@ -412,10 +555,16 @@ class _GmailSectionState extends State<_GmailSection> {
 
   List<GmailMessage> _messages = const [];
   String? _error;
+
+  /// The search text the list was loaded with.
+  String _query = '';
   bool _loading = true;
   bool _composing = false;
   bool _sending = false;
   String? _openingId;
+
+  /// The message open in the reading pane (wide layout only).
+  GmailMessage? _opened;
 
   @override
   void initState() {
@@ -445,10 +594,11 @@ class _GmailSectionState extends State<_GmailSection> {
   }
 
   Future<void> _load() async {
+    _query = _search.text;
     List<GmailMessage>? list;
     String? error;
     try {
-      list = await widget.api.gmailMessages(query: _search.text);
+      list = await widget.api.gmailMessages(query: _query);
     } on GoogleApiException catch (e) {
       error = e.message;
     }
@@ -465,20 +615,16 @@ class _GmailSectionState extends State<_GmailSection> {
     try {
       final full = await widget.api.gmailMessage(summary.id);
       if (!mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Text(full.subject),
-          content: SingleChildScrollView(
-            child: SelectableText(
-              'From: ${full.from}\nDate: ${full.date}\n\n${full.body.isEmpty ? full.snippet : full.body}',
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Close')),
-          ],
-        ),
-      );
+      if (widget.wide) {
+        setState(() {
+          _opened = full;
+          _composing = false;
+        });
+      } else {
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute<void>(builder: (_) => _MessagePage(message: full)),
+        );
+      }
     } on GoogleApiException catch (e) {
       _snack(e.message);
     } finally {
@@ -550,6 +696,11 @@ class _GmailSectionState extends State<_GmailSection> {
     }
   }
 
+  void _startCompose() => setState(() {
+        _composing = true;
+        _opened = null;
+      });
+
   @override
   Widget build(BuildContext context) {
     final c = context.msColors;
@@ -557,70 +708,98 @@ class _GmailSectionState extends State<_GmailSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        MindSyncCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _search,
-                      textInputAction: TextInputAction.search,
-                      onSubmitted: (_) => _reload(),
-                      decoration: const InputDecoration(hintText: 'Search mail, e.g. is:unread'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SecondaryButton(label: 'Search', expanded: false, height: 44, onPressed: _reload),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (_composing)
-                _composeForm()
-              else
-                SecondaryButton(
-                  label: 'Write email',
-                  expanded: false,
-                  height: 44,
-                  onPressed: () => setState(() => _composing = true),
-                ),
-            ],
+        _toolbar(),
+        const SizedBox(height: 12),
+        Expanded(
+          child: ListView(
+            key: const ValueKey('gmail-list'),
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [_pane(c)],
           ),
         ),
-        const SizedBox(height: 16),
-        _messageList(c),
       ],
     );
   }
 
-  Widget _composeForm() => Column(
+  Widget _toolbar() => MindSyncCard(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _search,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _reload(),
+                    decoration: const InputDecoration(hintText: 'Search mail, e.g. is:unread'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SecondaryButton(label: 'Search', expanded: false, height: 44, onPressed: _reload),
+              ],
+            ),
+            if (!_composing) ...[
+              const SizedBox(height: 12),
+              SecondaryButton(label: 'Write email', expanded: false, height: 44, onPressed: _startCompose),
+            ],
+          ],
+        ),
+      );
+
+  /// What the section shows below the toolbar: the compose panel, the open message, or the list.
+  Widget _pane(MindSyncColors c) {
+    if (_composing) return _composeForm(c);
+    final opened = _opened;
+    if (opened != null) {
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _input(_to, 'To', key: const ValueKey('gmail-to'), keyboard: TextInputType.emailAddress),
-          _input(_cc, 'Cc (optional, separate with commas)', keyboard: TextInputType.emailAddress),
-          _input(_subject, 'Subject', key: const ValueKey('gmail-subject')),
-          _input(_body, 'Message', key: const ValueKey('gmail-body'), maxLines: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              PrimaryButton(
-                label: 'Review email',
-                expanded: false,
-                height: 44,
-                onPressed: _sending ? null : _review,
-              ),
-              SecondaryButton(
-                label: 'Cancel',
-                expanded: false,
-                height: 44,
-                onPressed: () => setState(() => _composing = false),
-              ),
-            ],
+          SecondaryButton(
+            label: 'Back to messages',
+            expanded: false,
+            height: 40,
+            onPressed: () => setState(() => _opened = null),
           ),
+          const SizedBox(height: 12),
+          _MessageView(message: opened),
         ],
+      );
+    }
+    return _messageList(c);
+  }
+
+  Widget _composeForm(MindSyncColors c) => MindSyncCard(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _formTitle(c, 'New email'),
+            _input(_to, 'To', key: const ValueKey('gmail-to'), keyboard: TextInputType.emailAddress),
+            _input(_cc, 'Cc (optional, separate with commas)', keyboard: TextInputType.emailAddress),
+            _input(_subject, 'Subject', key: const ValueKey('gmail-subject')),
+            _input(_body, 'Message', key: const ValueKey('gmail-body'), maxLines: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                PrimaryButton(
+                  label: 'Review email',
+                  expanded: false,
+                  height: 44,
+                  onPressed: _sending ? null : _review,
+                ),
+                SecondaryButton(
+                  label: 'Cancel',
+                  expanded: false,
+                  height: 44,
+                  onPressed: () => setState(() => _composing = false),
+                ),
+              ],
+            ),
+          ],
+        ),
       );
 
   Widget _messageList(MindSyncColors c) {
@@ -628,7 +807,7 @@ class _GmailSectionState extends State<_GmailSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_error != null) _errorLine(c, _error!),
+        if (_error != null) _errorBlock(c, _error!, _reload),
         if (_messages.isNotEmpty)
           MindSyncCard(
             child: Column(
@@ -641,33 +820,144 @@ class _GmailSectionState extends State<_GmailSection> {
             ),
           )
         else if (_error == null)
-          const EmptyStateText('No emails match.'),
+          EmptyStateText(_query.trim().isEmpty ? 'No emails to show.' : 'No emails match your search.'),
       ],
     );
   }
 
   Widget _messageRow(MindSyncColors c, GmailMessage m) => ListTile(
         onTap: _openingId == null ? () => _open(m) : null,
-        title: Text(
-          m.subject,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 14.5,
-            fontWeight: m.unread ? FontWeight.w700 : FontWeight.w500,
-            color: c.label,
-          ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: Text(
+                    m.from.isEmpty ? 'Unknown sender' : m.from,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: m.unread ? FontWeight.w700 : FontWeight.w500,
+                      color: c.secondaryLabel,
+                    ),
+                  ),
+                ),
+                if (m.date.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    flex: 2,
+                    child: Text(
+                      m.date,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: TextStyle(fontSize: 12, color: c.secondaryLabel),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text(
+              m.subject,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: m.unread ? FontWeight.w700 : FontWeight.w600,
+                color: c.label,
+              ),
+            ),
+          ],
         ),
-        subtitle: Text(
-          '${m.from}\n${m.snippet}',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12.5, color: c.secondaryLabel),
-        ),
+        subtitle: m.snippet.isEmpty
+            ? null
+            : Text(
+                m.snippet,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.5, height: 1.35, color: c.secondaryLabel),
+              ),
         trailing: _openingId == m.id
             ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
             : null,
       );
+}
+
+/// The sender, subject, date and full body of one message.
+class _MessageView extends StatelessWidget {
+  const _MessageView({required this.message});
+
+  final GmailMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.msColors;
+    final m = message;
+    return MindSyncCard(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SelectableText(
+            m.subject,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, height: 1.25, color: c.label),
+          ),
+          const SizedBox(height: 12),
+          _metaLine(c, 'From', m.from),
+          if (m.to.isNotEmpty) _metaLine(c, 'To', m.to),
+          _metaLine(c, 'Date', m.date),
+          Divider(height: 24, color: c.divider),
+          SelectableText(
+            m.body.isEmpty ? m.snippet : m.body,
+            style: TextStyle(fontSize: 14.5, height: 1.5, color: c.label),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _metaLine(MindSyncColors c, String label, String value) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text.rich(
+          TextSpan(
+            style: TextStyle(fontSize: 13, height: 1.35, color: c.secondaryLabel),
+            children: [
+              TextSpan(text: '$label: ', style: const TextStyle(fontWeight: FontWeight.w600)),
+              TextSpan(text: value),
+            ],
+          ),
+        ),
+      );
+}
+
+/// A message on its own page, used on a phone.
+class _MessagePage extends StatelessWidget {
+  const _MessagePage({required this.message});
+
+  final GmailMessage message;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.msColors;
+    return Scaffold(
+      backgroundColor: c.scaffoldBg,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+          children: [
+            BackHeader(backLabel: 'Messages', onBack: () => Navigator.of(context).pop()),
+            const SizedBox(height: 16),
+            _MessageView(message: message),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // ---- Contacts ----
@@ -773,70 +1063,81 @@ class _ContactsSectionState extends State<_ContactsSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        MindSyncCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _search,
-                      textInputAction: TextInputAction.search,
-                      onSubmitted: (_) => _reload(),
-                      decoration: const InputDecoration(hintText: 'Search contacts'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SecondaryButton(label: 'Search', expanded: false, height: 44, onPressed: _reload),
-                ],
-              ),
-              const SizedBox(height: 12),
-              if (_composing)
-                _composeForm()
-              else
-                SecondaryButton(
-                  label: 'Add contact',
-                  expanded: false,
-                  height: 44,
-                  onPressed: () => setState(() => _composing = true),
-                ),
-            ],
+        _toolbar(),
+        const SizedBox(height: 12),
+        Expanded(
+          child: ListView(
+            key: const ValueKey('contacts-list'),
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [_composing ? _composeForm(c) : _contactList(c)],
           ),
         ),
-        const SizedBox(height: 16),
-        _contactList(c),
       ],
     );
   }
 
-  Widget _composeForm() => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _input(_name, 'Name', key: const ValueKey('contact-name')),
-          _input(_email, 'Email (optional)', keyboard: TextInputType.emailAddress),
-          _input(_phone, 'Phone (optional)', keyboard: TextInputType.phone),
-          _input(_organization, 'Organization (optional)'),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              PrimaryButton(
-                label: 'Save contact',
-                expanded: false,
-                height: 44,
-                onPressed: _saving ? null : _save,
-              ),
+  Widget _toolbar() => MindSyncCard(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _search,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => _reload(),
+                    decoration: const InputDecoration(hintText: 'Search contacts'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SecondaryButton(label: 'Search', expanded: false, height: 44, onPressed: _reload),
+              ],
+            ),
+            if (!_composing) ...[
+              const SizedBox(height: 12),
               SecondaryButton(
-                label: 'Cancel',
+                label: 'Add contact',
                 expanded: false,
                 height: 44,
-                onPressed: () => setState(() => _composing = false),
+                onPressed: () => setState(() => _composing = true),
               ),
             ],
-          ),
-        ],
+          ],
+        ),
+      );
+
+  Widget _composeForm(MindSyncColors c) => MindSyncCard(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _formTitle(c, 'New contact'),
+            _input(_name, 'Name', key: const ValueKey('contact-name')),
+            _input(_email, 'Email (optional)', keyboard: TextInputType.emailAddress),
+            _input(_phone, 'Phone (optional)', keyboard: TextInputType.phone),
+            _input(_organization, 'Organization (optional)'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                PrimaryButton(
+                  label: 'Save contact',
+                  expanded: false,
+                  height: 44,
+                  onPressed: _saving ? null : _save,
+                ),
+                SecondaryButton(
+                  label: 'Cancel',
+                  expanded: false,
+                  height: 44,
+                  onPressed: () => setState(() => _composing = false),
+                ),
+              ],
+            ),
+          ],
+        ),
       );
 
   Widget _contactList(MindSyncColors c) {
@@ -844,27 +1145,14 @@ class _ContactsSectionState extends State<_ContactsSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_error != null) _errorLine(c, _error!),
+        if (_error != null) _errorBlock(c, _error!, _reload),
         if (_contacts.isNotEmpty)
           MindSyncCard(
             child: Column(
               children: [
                 for (var i = 0; i < _contacts.length; i++) ...[
                   if (i > 0) Divider(height: 1, color: c.divider),
-                  ListTile(
-                    title: Text(
-                      _contacts[i].name,
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: c.label),
-                    ),
-                    subtitle: Text(
-                      [
-                        _contacts[i].organization,
-                        ..._contacts[i].emails,
-                        ..._contacts[i].phones,
-                      ].where((part) => part.isNotEmpty).join(' · '),
-                      style: TextStyle(fontSize: 12.5, color: c.secondaryLabel),
-                    ),
-                  ),
+                  _contactRow(c, _contacts[i]),
                 ],
               ],
             ),
@@ -874,9 +1162,92 @@ class _ContactsSectionState extends State<_ContactsSection> {
       ],
     );
   }
+
+  Widget _contactRow(MindSyncColors c, GoogleContact contact) {
+    final detail = TextStyle(fontSize: 12.5, height: 1.35, color: c.secondaryLabel);
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      title: Text(
+        contact.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: c.label),
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (contact.emails.isNotEmpty)
+            Text(contact.emails.join(', '), maxLines: 2, overflow: TextOverflow.ellipsis, style: detail),
+          if (contact.phones.isNotEmpty)
+            Text(contact.phones.join(', '), maxLines: 2, overflow: TextOverflow.ellipsis, style: detail),
+          if (contact.organization.isNotEmpty)
+            Text(contact.organization, maxLines: 1, overflow: TextOverflow.ellipsis, style: detail),
+        ],
+      ),
+    );
+  }
 }
 
 // ---- Calendar ----
+
+const _weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+final _datePattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+
+/// The day part of an event time: "2026-12-22" from "2026-12-22T15:00:00+05:30". Other text is kept as it is.
+String _dayKey(String value) {
+  final day = value.length >= 10 ? value.substring(0, 10) : value;
+  return _datePattern.hasMatch(day) ? day : value;
+}
+
+/// "Tue 22 Dec 2026" for a day key. Anything that is not a date is shown as it is.
+String _dayLabel(String key) {
+  if (!_datePattern.hasMatch(key)) return key;
+  final year = int.parse(key.substring(0, 4));
+  final month = int.parse(key.substring(5, 7));
+  final day = int.parse(key.substring(8, 10));
+  if (month < 1 || month > 12 || day < 1 || day > 31) return key;
+  final date = DateTime(year, month, day);
+  return '${_weekdayNames[date.weekday - 1]} $day ${_monthNames[month - 1]} $year';
+}
+
+/// "15:00" from "2026-12-22T15:00:00+05:30". Empty when there is no time part.
+String _clock(String value) {
+  final t = value.indexOf('T');
+  if (t < 0) return '';
+  return value.substring(t + 1, min(t + 6, value.length));
+}
+
+/// "15:00 to 16:00", "All day", or "15:00 to Wed 23 Dec 2026 09:00" when the event ends on another day.
+String _timeRange(GoogleEvent e) {
+  if (e.allDay) return 'All day';
+  final from = _clock(e.start);
+  if (from.isEmpty) return e.start;
+  final to = _clock(e.end);
+  if (to.isEmpty) return from;
+  final endDay = _dayKey(e.end);
+  if (endDay == _dayKey(e.start)) return '$from to $to';
+  return '$from to ${_dayLabel(endDay)} $to';
+}
+
+Widget _iconLine(MindSyncColors c, IconData icon, String text) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Icon(icon, size: 15, color: c.secondaryLabel),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, height: 1.3, color: c.secondaryLabel),
+          ),
+        ),
+      ],
+    );
 
 class _CalendarSection extends StatefulWidget {
   const _CalendarSection({super.key, required this.api, required this.granted});
@@ -974,14 +1345,6 @@ class _CalendarSectionState extends State<_CalendarSection> {
     }
   }
 
-  /// "2026-12-22T15:00:00+05:30" shows as "2026-12-22  15:00". A plain date stays as it is.
-  static String _when(GoogleEvent e) {
-    if (e.allDay) return e.start;
-    final t = e.start.indexOf('T');
-    if (t < 0) return e.start;
-    return '${e.start.substring(0, t)}  ${e.start.substring(t + 1, min(t + 6, e.start.length))}';
-  }
-
   @override
   Widget build(BuildContext context) {
     final c = context.msColors;
@@ -989,104 +1352,103 @@ class _CalendarSectionState extends State<_CalendarSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        MindSyncCard(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  SecondaryButton(label: 'Refresh', expanded: false, height: 44, onPressed: _reload),
-                  if (_composing)
-                    SecondaryButton(
-                      label: 'Cancel',
-                      expanded: false,
-                      height: 44,
-                      onPressed: () => setState(() => _composing = false),
-                    )
-                  else
-                    SecondaryButton(
-                      label: 'New event',
-                      expanded: false,
-                      height: 44,
-                      onPressed: () => setState(() => _composing = true),
-                    ),
-                ],
-              ),
-              if (_composing) ...[
-                const SizedBox(height: 12),
-                _composeForm(),
-              ],
-            ],
+        _toolbar(),
+        const SizedBox(height: 12),
+        Expanded(
+          child: ListView(
+            key: const ValueKey('calendar-list'),
+            padding: const EdgeInsets.only(bottom: 24),
+            children: [_composing ? _composeForm(c) : _eventList(c)],
           ),
         ),
-        const SizedBox(height: 16),
-        _eventList(c),
       ],
     );
   }
 
-  Widget _composeForm() => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _input(_title, 'Title', key: const ValueKey('event-title')),
-          _input(_start, 'Start, e.g. 2026-12-22 or 2026-12-22T15:00:00+05:30', key: const ValueKey('event-start')),
-          _input(_end, 'End (optional, same format)'),
-          _input(_location, 'Location (optional)'),
-          _input(_attendees, 'Guests (optional, emails separated by commas)', keyboard: TextInputType.emailAddress),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(
-              'Use a date alone for an all-day event.',
-              style: TextStyle(fontSize: 12.5, color: context.msColors.secondaryLabel),
+  Widget _toolbar() => MindSyncCard(
+        padding: const EdgeInsets.all(14),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            SecondaryButton(label: 'Refresh', expanded: false, height: 44, onPressed: _reload),
+            SecondaryButton(
+              label: _composing ? 'Cancel' : 'New event',
+              expanded: false,
+              height: 44,
+              onPressed: () => setState(() => _composing = !_composing),
             ),
-          ),
-          PrimaryButton(
-            label: 'Create event',
-            expanded: false,
-            height: 44,
-            onPressed: _saving ? null : _save,
-          ),
-        ],
+          ],
+        ),
+      );
+
+  Widget _composeForm(MindSyncColors c) => MindSyncCard(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _formTitle(c, 'New event'),
+            _input(_title, 'Title', key: const ValueKey('event-title')),
+            _input(_start, 'Start, e.g. 2026-12-22 or 2026-12-22T15:00:00+05:30', key: const ValueKey('event-start')),
+            _input(_end, 'End (optional, same format)'),
+            _input(_location, 'Location (optional)'),
+            _input(_attendees, 'Guests (optional, emails separated by commas)', keyboard: TextInputType.emailAddress),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                'Use a date alone for an all-day event.',
+                style: TextStyle(fontSize: 12.5, color: c.secondaryLabel),
+              ),
+            ),
+            PrimaryButton(
+              label: 'Create event',
+              expanded: false,
+              height: 44,
+              onPressed: _saving ? null : _save,
+            ),
+          ],
+        ),
       );
 
   Widget _eventList(MindSyncColors c) {
     if (_loading) return const EmptyStateText('Loading events…');
+    final days = <String, List<GoogleEvent>>{};
+    for (final event in _events) {
+      days.putIfAbsent(_dayKey(event.start), () => []).add(event);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_error != null) _errorLine(c, _error!),
-        const SectionLabel('Upcoming', uppercase: true),
-        if (_events.isNotEmpty)
-          MindSyncCard(
-            child: Column(
-              children: [
-                for (var i = 0; i < _events.length; i++) ...[
-                  if (i > 0) Divider(height: 1, color: c.divider),
-                  ListTile(
-                    title: Text(
-                      _events[i].summary,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: c.label),
-                    ),
-                    subtitle: Text(
-                      [
-                        _when(_events[i]),
-                        if (_events[i].location.isNotEmpty) _events[i].location,
-                      ].join('\n'),
-                      style: TextStyle(fontSize: 12.5, color: c.secondaryLabel),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          )
-        else if (_error == null)
-          const EmptyStateText('No upcoming events.'),
+        if (_error != null) _errorBlock(c, _error!, _reload),
+        if (_events.isEmpty && _error == null) const EmptyStateText('No upcoming events.'),
+        if (_events.isNotEmpty) const SectionLabel('Upcoming', uppercase: true),
+        for (final day in days.entries) ...[
+          SectionLabel(_dayLabel(day.key)),
+          for (final event in day.value) _eventCard(c, event),
+        ],
       ],
     );
   }
+
+  Widget _eventCard(MindSyncColors c, GoogleEvent event) => MindSyncCard(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              event.summary,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: c.label),
+            ),
+            const SizedBox(height: 6),
+            _iconLine(c, Icons.schedule_rounded, _timeRange(event)),
+            if (event.location.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              _iconLine(c, Icons.place_outlined, event.location),
+            ],
+          ],
+        ),
+      );
 }

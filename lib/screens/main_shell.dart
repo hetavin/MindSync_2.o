@@ -4,8 +4,10 @@ import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
 import '../widgets/mindsync_widgets.dart';
 import 'auth_screens.dart';
+import 'chat_screen.dart';
 import 'devices_screen.dart';
 import 'files_screen.dart';
+import 'google_screen.dart';
 import 'home_screen.dart';
 import 'runs_screen.dart';
 import 'settings_screen.dart';
@@ -22,8 +24,8 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  int _desktopNavIdx = 0; // 0:Home, 1:Runs, 2:Devices, 3:Files, 4:Teach, 5:Settings
-  int _phoneTabIdx = 0; // 0:Home, 1:Runs, 2:Devices, 3:Teach, 4:Settings
+  int _desktopNavIdx = 0; // 0:Home, 1:Runs, 2:Devices, 3:Files, 4:Teach, 5:Settings, 6:Chat, 7:Google
+  int _phoneTabIdx = 0; // 0:Home, 1:Runs, 2:Devices, 3:Teach, 4:Settings, 5:Chat
   bool _selectThisComputerInDevices = false;
 
   @override
@@ -81,6 +83,9 @@ class _MainShellState extends State<MainShell> {
 
     Widget body;
     switch (_phoneTabIdx) {
+      case 5:
+        body = ChatScreen(store: store);
+        break;
       case 1:
         body = RunsScreen(store: store);
         break;
@@ -121,6 +126,15 @@ class _MainShellState extends State<MainShell> {
                   label: 'Home',
                   active: _phoneTabIdx == 0,
                   onTap: () => setState(() => _phoneTabIdx = 0),
+                ),
+              ),
+              Expanded(
+                child: _PhoneNavItem(
+                  icon: Icons.chat_bubble_outline_rounded,
+                  activeIcon: Icons.chat_bubble_rounded,
+                  label: 'Chat',
+                  active: _phoneTabIdx == 5,
+                  onTap: () => setState(() => _phoneTabIdx = 5),
                 ),
               ),
               Expanded(
@@ -173,6 +187,9 @@ class _MainShellState extends State<MainShell> {
 
     Widget content;
     switch (_desktopNavIdx) {
+      case 6:
+        content = ChatScreen(store: store);
+        break;
       case 1:
         content = RunsScreen(store: store);
         break;
@@ -184,6 +201,9 @@ class _MainShellState extends State<MainShell> {
         break;
       case 3:
         content = DesktopFilesScreen(store: store);
+        break;
+      case 7:
+        content = GoogleScreen(baseUrl: store.api.baseUrl, token: store.sessionToken ?? '');
         break;
       case 4:
         content = TeachScreen(store: store);
@@ -247,6 +267,15 @@ class _MainShellState extends State<MainShell> {
                   }),
                 ),
                 _SidebarItem(
+                  icon: Icons.chat_bubble_outline_rounded,
+                  label: 'Chat',
+                  active: _desktopNavIdx == 6,
+                  onTap: () => setState(() {
+                    _selectThisComputerInDevices = false;
+                    _desktopNavIdx = 6;
+                  }),
+                ),
+                _SidebarItem(
                   icon: Icons.format_list_bulleted_rounded,
                   label: 'Runs',
                   active: _desktopNavIdx == 1,
@@ -272,6 +301,15 @@ class _MainShellState extends State<MainShell> {
                   onTap: () => setState(() {
                     _selectThisComputerInDevices = false;
                     _desktopNavIdx = 3;
+                  }),
+                ),
+                _SidebarItem(
+                  icon: Icons.cloud_outlined,
+                  label: 'Google',
+                  active: _desktopNavIdx == 7,
+                  onTap: () => setState(() {
+                    _selectThisComputerInDevices = false;
+                    _desktopNavIdx = 7;
                   }),
                 ),
                 _SidebarItem(
