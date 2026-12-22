@@ -56,6 +56,10 @@ class EmailIn(_Strict):
         return value.strip().lower()
 
 
+class PasswordConfirmIn(_Strict):
+    password: str = Field(min_length=1, max_length=256)
+
+
 class ResetPasswordIn(_Strict):
     email: str = Field(max_length=254)
     code: str = Field(min_length=1, max_length=32)  # the 6-digit email code, or a recovery code

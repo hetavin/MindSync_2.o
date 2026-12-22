@@ -31,6 +31,7 @@ from .schemas import (
     DeviceApproveIn,
     DeviceIn,
     EmailIn,
+    PasswordConfirmIn,
     ResetPasswordIn,
     RunIn,
     SendCodeIn,
@@ -45,6 +46,8 @@ from .store import Store
 
 RELAY_TIMEOUT_S = 20.0  # how long a phone waits for a computer to answer
 log = logging.getLogger("mindsync.auth")
+NO_SIGN_UP_WAITING = "no sign-up is waiting for this email. Start again, or sign in if you already finished."
+ACCOUNT_ALREADY_CREATED = "this account was already created. Sign in with your password and emailed code."
 
 
 @dataclass(frozen=True)
@@ -302,17 +305,32 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if throttled(key, now):
             raise HTTPException(429, "too many failed attempts; try again later")
         pending = store.pending_signup(email)
+        if pending is None:
+            # Nothing is waiting. If this sign-up already finished (for example the answer was lost on the
+            # way back and the app retried), say so, but only to someone who has the right password.
+            acc = store.account_by_email(email)
+            if acc is not None and security.verify_password(body.password, acc["password_hash"]):
+                raise HTTPException(409, ACCOUNT_ALREADY_CREATED)
+            store.add_login_failure(key, now)
+            raise HTTPException(404, NO_SIGN_UP_WAITING)
         # The password must be the one the sign-up was started with, so a code alone cannot create an account.
-        password_ok = security.verify_password(body.password, pending["password_hash"] if pending else dummy_hash)
-        code = body.code.strip()
-        ok = False
-        if pending and password_ok and re.fullmatch(r"\d{6}", code):
-            ok = store.consume_pending_signup(email, pending_code_hash(email, code), now)
-            if not ok:
-                store.record_wrong_pending_code(email, settings.code_max_attempts)
-        if not ok:
+        if not security.verify_password(body.password, pending["password_hash"]):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid email, password or code")
+        code = body.code.strip()
+        if not re.fullmatch(r"\d{6}", code):
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid code")
+        if pending["code_hash"] == "":
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "that code can no longer be used. Ask for a new code.")
+        if pending["expires_at"] < now:
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "that code has expired. Ask for a new code.")
+        if not store.consume_pending_signup(email, pending_code_hash(email, code), now):
+            store.record_wrong_pending_code(email, settings.code_max_attempts)
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid code")
         account_id = uuid.uuid4().hex
         codes = security.new_recovery_codes()
         store.create_account(
@@ -342,8 +360,11 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if throttled(key, now):
             raise HTTPException(429, "too many failed attempts; try again later")
         pending = store.pending_signup(email)
-        password_ok = security.verify_password(body.password, pending["password_hash"] if pending else dummy_hash)
-        if pending is None or not password_ok:
+        if pending is None:
+            # Nothing to resend: the sign-up ended or never started. The app should start it again.
+            store.add_login_failure(key, now)
+            raise HTTPException(404, NO_SIGN_UP_WAITING)
+        if not security.verify_password(body.password, pending["password_hash"]):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid email or password")
         try:
@@ -445,6 +466,22 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         """Ends every session of the account, on every device."""
         store.delete_sessions(acc.id)
         return Response(status_code=204)
+
+    @app.post("/v1/auth/recovery-codes")
+    def regenerate_recovery_codes(body: PasswordConfirmIn, acc: Account = Depends(current_account)):
+        """Replaces every recovery code with new ones, shown once. Needs the password, so a stolen
+        session alone cannot change the codes."""
+        now = time.time()
+        key = failure_key("recovery", acc.email)
+        if throttled(key, now):
+            raise HTTPException(429, "too many failed attempts; try again later")
+        row = store.account(acc.id)
+        if row is None or not security.verify_password(body.password, row["password_hash"]):
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid password")
+        codes = security.new_recovery_codes()
+        store.update_account(acc.id, recovery_hashes=[security.hash_recovery(c) for c in codes])
+        return {"recovery_codes": codes, "note": "The old recovery codes no longer work. These are shown only once."}
 
     @app.get("/v1/me")
     def me(acc: Account = Depends(current_account)):

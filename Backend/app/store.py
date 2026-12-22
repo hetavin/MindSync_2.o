@@ -188,9 +188,12 @@ class Store:
             return cur.rowcount > 0
 
     def record_wrong_pending_code(self, email: str, max_attempts: int) -> None:
+        """Counts a wrong code. After too many, the code is burned (its hash cleared) but the pending
+        sign-up stays, so a resend can issue a new code. The empty hash never matches a real code."""
         with self.tx() as c:
             c.execute("UPDATE pending_signups SET attempts = attempts + 1 WHERE email = ?", (email,))
-            c.execute("DELETE FROM pending_signups WHERE email = ? AND attempts >= ?", (email, max_attempts))
+            c.execute("UPDATE pending_signups SET code_hash = '' WHERE email = ? AND attempts >= ?",
+                      (email, max_attempts))
 
     def delete_pending_signup(self, email: str) -> None:
         with self.tx() as c:
