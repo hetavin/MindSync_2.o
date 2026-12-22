@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../widgets/app_toast.dart';
 import '../widgets/flow_popup.dart';
 import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
@@ -338,7 +337,13 @@ Future<void> showRegenerateRecoveryCodes(BuildContext context, MindSyncStore sto
     ),
   );
   passwordCtrl.dispose();
-  if (password == null || password.isEmpty || !context.mounted) return;
+  if (password == null || !context.mounted) return;
+  if (password.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Enter your password to make new codes.')),
+    );
+    return;
+  }
 
   final error = await store.regenerateRecoveryCodes(password);
   if (!context.mounted) return;
@@ -676,19 +681,6 @@ class _DesktopAccountPanel extends StatelessWidget {
                   ],
                 ),
               ),
-              SecondaryButton(
-                expanded: false,
-                height: 36,
-                icon: Icons.download_rounded,
-                label: 'Export my data',
-                onPressed: () {
-                  showAppToast(
-                    context,
-                    'Account overlay & history exported.',
-                    icon: Icons.download_done_rounded,
-                  );
-                },
-              ),
             ],
           ),
         ),
@@ -722,11 +714,7 @@ class _DesktopAccountPanel extends StatelessWidget {
                             text: 'This computer',
                             tone: StatusTone.neutral,
                           )
-                        : TextButton(
-                            onPressed: () => store.removeDevice(d.id),
-                            child: Text('Sign out',
-                                style: TextStyle(color: c.blue)),
-                          ),
+                        : null,
                   ),
                 ],
               );
@@ -734,6 +722,13 @@ class _DesktopAccountPanel extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 18),
+        SecondaryButton(
+          expanded: false,
+          height: 40,
+          label: 'Sign out of this device',
+          onPressed: () => store.signOut(),
+        ),
+        const SizedBox(height: 10),
         Row(
           children: [
             SecondaryButton(
@@ -753,13 +748,6 @@ class _DesktopAccountPanel extends StatelessWidget {
               height: 40,
               label: 'New recovery codes',
               onPressed: () => showRegenerateRecoveryCodes(context, store),
-            ),
-            const SizedBox(width: 10),
-            DestructiveSoftButton(
-              expanded: false,
-              height: 40,
-              label: 'Delete my data',
-              onPressed: () {},
             ),
           ],
         ),
@@ -916,14 +904,8 @@ class _DesktopSecurityPanel extends StatelessWidget {
               Divider(height: 1, color: c.divider),
               ListTile(
                 title: const Text('Lock the app after'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(store.lockAppAfter,
-                        style: TextStyle(color: c.secondaryLabel)),
-                    Icon(Icons.chevron_right_rounded, color: c.secondaryLabel),
-                  ],
-                ),
+                trailing: Text(store.lockAppAfter,
+                    style: TextStyle(color: c.secondaryLabel)),
               ),
             ],
           ),
@@ -934,19 +916,7 @@ class _DesktopSecurityPanel extends StatelessWidget {
           child: Column(
             children: [
               ListTile(
-                title: const Text('Authenticator app'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const StatusPill(text: 'Set up', tone: StatusTone.blue),
-                    const SizedBox(width: 4),
-                    Icon(Icons.chevron_right_rounded, color: c.secondaryLabel),
-                  ],
-                ),
-              ),
-              Divider(height: 1, color: c.divider),
-              ListTile(
-                title: const Text('Recovery code'),
+                title: const Text('Recovery codes'),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -955,6 +925,7 @@ class _DesktopSecurityPanel extends StatelessWidget {
                     Icon(Icons.chevron_right_rounded, color: c.secondaryLabel),
                   ],
                 ),
+                onTap: () => showRegenerateRecoveryCodes(context, store),
               ),
             ],
           ),
@@ -1077,15 +1048,8 @@ class _PhoneAccountPage extends StatelessWidget {
                         Divider(height: 1, color: c.divider),
                         ListTile(
                           title: const Text('Devices'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('${store.devices.length}',
-                                  style: TextStyle(color: c.secondaryLabel)),
-                              Icon(Icons.chevron_right_rounded,
-                                  color: c.secondaryLabel),
-                            ],
-                          ),
+                          trailing: Text('${store.devices.length}',
+                              style: TextStyle(color: c.secondaryLabel)),
                         ),
                         Divider(height: 1, color: c.divider),
                         ListTile(
@@ -1120,11 +1084,6 @@ class _PhoneAccountPage extends StatelessWidget {
                       closeFlow(context);
                       store.signOut();
                     },
-                  ),
-                  const SizedBox(height: 10),
-                  DestructiveSoftButton(
-                    label: 'Delete my data',
-                    onPressed: () {},
                   ),
                 ],
               ),
@@ -1224,8 +1183,9 @@ class _PhoneNotificationsPage extends StatelessWidget {
                         ),
                         Divider(height: 1, color: c.divider),
                         const _SettingsSwitchRow(
-                          title: 'New device signed in',
-                          subtitle: 'Always on. Protects your account.',
+                          title: 'New device approval',
+                          subtitle:
+                              'Asked in the app when a new device signs in. Always on.',
                           value: true,
                           onChanged: null,
                         ),
@@ -1336,15 +1296,8 @@ class _PhoneSecurityPage extends StatelessWidget {
                         Divider(height: 1, color: c.divider),
                         ListTile(
                           title: const Text('Lock the app after'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(store.lockAppAfter,
-                                  style: TextStyle(color: c.secondaryLabel)),
-                              Icon(Icons.chevron_right_rounded,
-                                  color: c.secondaryLabel),
-                            ],
-                          ),
+                          trailing: Text(store.lockAppAfter,
+                              style: TextStyle(color: c.secondaryLabel)),
                         ),
                       ],
                     ),
@@ -1355,20 +1308,7 @@ class _PhoneSecurityPage extends StatelessWidget {
                     child: Column(
                       children: [
                         ListTile(
-                          title: const Text('Authenticator app'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const StatusPill(
-                                  text: 'Set up', tone: StatusTone.blue),
-                              Icon(Icons.chevron_right_rounded,
-                                  color: c.secondaryLabel),
-                            ],
-                          ),
-                        ),
-                        Divider(height: 1, color: c.divider),
-                        ListTile(
-                          title: const Text('Recovery code'),
+                          title: const Text('Recovery codes'),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -1378,6 +1318,8 @@ class _PhoneSecurityPage extends StatelessWidget {
                                   color: c.secondaryLabel),
                             ],
                           ),
+                          onTap: () =>
+                              showRegenerateRecoveryCodes(context, store),
                         ),
                       ],
                     ),
@@ -1387,15 +1329,8 @@ class _PhoneSecurityPage extends StatelessWidget {
                   MindSyncCard(
                     child: ListTile(
                       title: const Text('Signed-in devices'),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text('${store.devices.length}',
-                              style: TextStyle(color: c.secondaryLabel)),
-                          Icon(Icons.chevron_right_rounded,
-                              color: c.secondaryLabel),
-                        ],
-                      ),
+                      trailing: Text('${store.devices.length}',
+                          style: TextStyle(color: c.secondaryLabel)),
                     ),
                   ),
                   const Spacer(),
@@ -1492,14 +1427,6 @@ class _PhonePrivacyPage extends StatelessWidget {
                             ],
                           ),
                         ),
-                        Divider(height: 1, color: c.divider),
-                        ListTile(
-                          leading: Icon(Icons.download_rounded, color: c.blue),
-                          title: Text('Export my data',
-                              style: TextStyle(color: c.blue)),
-                          trailing: Icon(Icons.chevron_right_rounded,
-                              color: c.secondaryLabel),
-                        ),
                       ],
                     ),
                   ),
@@ -1507,11 +1434,6 @@ class _PhonePrivacyPage extends StatelessWidget {
                   const PrivacyNoteRow(
                     text:
                         'File names and file contents are never stored on the server.',
-                  ),
-                  const Spacer(),
-                  DestructiveSoftButton(
-                    label: 'Delete my data',
-                    onPressed: () {},
                   ),
                 ],
               ),
