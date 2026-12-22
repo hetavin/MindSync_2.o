@@ -21,13 +21,13 @@ from . import security_notifications as sn
 from .security_notifications import dispatch as dispatch_notification
 from .config import Settings, load_settings
 from .engine import runner
-from .engine.errors import Conflict, NotConfigured, NotFound, PermanentError, PlanError, RateLimited, TransientError
+from .engine.errors import Conflict, NotFound, PermanentError, PlanError, RateLimited
 from .engine.models import Plan
 from .engine.plan import plan_hash, plan_preview, validate_plan
 from .engine.policy import PolicyEngine
 from .engine.runner import RunEnv
-from .engine.tools import ToolContext, ToolRegistry
-from .engine.tools_builtin import default_registry, web_search
+from .engine.tools import ToolRegistry
+from .engine.tools_builtin import default_registry
 from . import chat
 from .nlu_model import ThinNluService
 from .schemas import ChatIn
@@ -950,8 +950,8 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
 
     @app.post("/v1/chat")
     async def chat_turn(body: ChatIn, acc: Account = Depends(current_account)):
-        """One chat message. The NLU model reads it; the reply is a fixed template, a search result list,
-        or one desktop action that the app runs through its own policy gate."""
+        """One chat message. The NLU model reads it and returns the plan JSON. A fixed sentence goes with it.
+        SerpAPI is not called from chat. A desktop plan is run by the app through its own policy gate."""
         # The first call loads the model, which takes seconds; keep that off the event loop.
         parse = await asyncio.to_thread(nlu.parse, body.text)
         decision = chat.decide(body.text, parse)
@@ -959,20 +959,8 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         plan = chat.plan_for(decision)  # the plan JSON the app shows and runs; null when nothing runs
 
         if decision["kind"] == "search":
-            env = make_env(acc)
-            ctx = ToolContext(account_id=acc.id, workspace_root=settings.workspaces_dir / acc.id,
-                              search_key=settings.serpapi_key, search_budget=env.search_budget)
-            try:
-                found = await web_search(ctx, decision["query"], 5)
-            except NotConfigured:
-                reply = {"kind": "text", "text": "Web search is not set up on this server yet."}
-            except TransientError:
-                reply = {"kind": "text", "text": "The search service did not answer. Try again in a moment."}
-            except PermanentError as exc:
-                reply = {"kind": "text", "text": str(exc)}
-            else:
-                reply = {"kind": "results", "text": f"Here is what I found for \"{decision['query']}\".",
-                         "query": decision["query"], "results": found["results"]}
+            # SerpAPI is not connected to chat. The chat shows the plan JSON only, and no search is sent.
+            reply = {"kind": "plan", "text": "Search is not connected to chat yet. Only the plan is shown."}
 
         nlu_info = {
             "available": parse is not None,

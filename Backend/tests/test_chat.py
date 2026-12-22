@@ -125,53 +125,50 @@ class ChatHttpTests(api.ApiTestCase):
         self.assertEqual(res.status_code, 200, res.text)
         return res.json()
 
-    def test_search_returns_serpapi_results(self):
+    def test_search_shows_the_plan_only_and_calls_no_serpapi(self):
         out = self.say("google best laptops", reading("web_search", {"query": "best laptops"}))
-        self.assertEqual(out["reply"]["kind"], "results")
-        self.assertEqual(out["reply"]["query"], "best laptops")
-        self.assertEqual(out["reply"]["results"][0]["url"], "https://example.com/1")
+        self.assertEqual(out["reply"]["kind"], "plan")
+        self.assertNotIn("results", out["reply"])
         self.assertEqual(out["plan"]["plan_version"], "1")
         self.assertEqual(out["plan"]["steps"], [{"id": "s1", "tool": "web.search",
                                                  "args": {"query": "best laptops", "max_results": 5}}])
-        self.assertEqual(self.searches[0]["q"], "best laptops")
-        self.assertEqual(self.searches[0]["engine"], "google")
+        self.assertEqual(self.searches, [])
         self.assertEqual(out["nlu"], {"available": True, "intent": "web_search", "actions": ["web_search"],
                                       "confidence": 0.9})
 
-    def test_weather_searches_for_the_city(self):
+    def test_weather_shows_its_plan_and_calls_no_serpapi(self):
         out = self.say("weather in pune", reading("get_weather", {"city": "pune"}))
-        self.assertEqual(out["reply"]["kind"], "results")
-        self.assertEqual(self.searches[0]["q"], "weather in pune")
+        self.assertEqual(out["reply"]["kind"], "plan")
+        self.assertEqual(out["plan"]["steps"][0]["args"]["query"], "weather in pune")
+        self.assertEqual(self.searches, [])
 
-    def test_open_app_returns_one_action_and_runs_no_search(self):
+    def test_open_app_returns_one_plan_step_and_runs_no_search(self):
         out = self.say("open chrome", reading("open_app", {"app": "chrome"}))
         self.assertEqual(out["reply"]["kind"], "desktop")
         self.assertEqual(out["plan"]["plan_version"], "1")
         self.assertEqual(out["plan"]["steps"], [{"id": "s1", "tool": "app.open", "args": {"name": "chrome"}}])
         self.assertEqual(self.searches, [])
 
-    def test_lock_returns_the_system_lock_action(self):
+    def test_lock_returns_the_system_lock_step(self):
         out = self.say("lock my pc", reading("lock_screen"))
         self.assertEqual(out["plan"]["steps"], [{"id": "s1", "tool": "system.lock", "args": {"confirm": True}}])
 
-    def test_without_the_model_search_still_works(self):
+    def test_without_the_model_a_search_still_shows_its_plan_only(self):
         out = self.client.post("/v1/chat", json={"text": "search for mountains"}, headers=self.headers).json()
-        self.assertEqual(out["reply"]["kind"], "results")
+        self.assertEqual(out["reply"]["kind"], "plan")
         self.assertFalse(out["nlu"]["available"])
         self.assertEqual(out["plan"]["steps"][0]["tool"], "web.search")
+        self.assertEqual(self.searches, [])
 
     def test_without_the_model_desktop_commands_are_not_guessed(self):
         out = self.client.post("/v1/chat", json={"text": "open chrome"}, headers=self.headers).json()
         self.assertEqual(out["reply"]["kind"], "help")
         self.assertIsNone(out["plan"])
 
-    def test_the_daily_search_limit_is_enforced_in_chat(self):
-        for _ in range(2):
+    def test_no_request_reaches_serpapi_however_many_searches(self):
+        for _ in range(5):
             self.say("search for mountains", None)
-        out = self.say("search for rivers", None)
-        self.assertEqual(out["reply"]["kind"], "text")
-        self.assertIn("daily web search limit", out["reply"]["text"])
-        self.assertEqual(len(self.searches), 2)
+        self.assertEqual(self.searches, [])
 
     def test_chat_needs_a_session(self):
         res = self.client.post("/v1/chat", json={"text": "open chrome"})
@@ -180,20 +177,6 @@ class ChatHttpTests(api.ApiTestCase):
     def test_empty_message_is_rejected(self):
         res = self.client.post("/v1/chat", json={"text": ""}, headers=self.headers)
         self.assertEqual(res.status_code, 422)
-
-
-class ChatWithoutSerpApiKeyTests(api.ApiTestCase):
-    overrides = {"serpapi_key": None}  # never let this test reach the real SerpAPI, even if the environment has a key
-
-    def setUp(self):
-        super().setUp()
-        self.client.close()
-        self.client = TestClient(create_app(self.settings, mailer=self.mailer, nlu=FakeNlu(None)))
-        self.headers = self.account()["headers"]
-
-    def test_search_says_it_is_not_set_up(self):
-        out = self.client.post("/v1/chat", json={"text": "search for mountains"}, headers=self.headers).json()
-        self.assertEqual(out["reply"], {"kind": "text", "text": "Web search is not set up on this server yet."})
 
 
 if __name__ == "__main__":
