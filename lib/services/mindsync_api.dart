@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import '../services/app_update.dart';
+import 'notification_inbox.dart';
 
 /// A failure the user can read. [statusCode] is 0 when no usable answer came back: a timeout, a dropped
 /// connection, or a reply that could not be read.
@@ -59,6 +60,94 @@ class RemoteDevice {
   /// True while the computer has MindSync open and connected.
   final bool online;
 }
+
+/// Where one file request stands. [status] is pending, processing, completed or failed.
+class FileRequestStatus {
+  const FileRequestStatus({
+    required this.requestId,
+    required this.status,
+    this.op = '',
+    this.result,
+    this.error,
+  });
+
+  factory FileRequestStatus.fromJson(Map<String, dynamic> json) => FileRequestStatus(
+        requestId: json['request_id'] as String? ?? '',
+        status: json['status'] as String? ?? 'pending',
+        op: json['op'] as String? ?? '',
+        result: json['result'] is Map ? Map<String, dynamic>.from(json['result'] as Map) : null,
+        error: json['error'] as String?,
+      );
+
+  final String requestId;
+  final String status;
+  final String op;
+
+  /// The answer of a completed request (for "read": one piece of the file).
+  final Map<String, dynamic>? result;
+
+  /// Why a failed request failed, as the computer or the server put it.
+  final String? error;
+
+  bool get isFinished => status == 'completed' || status == 'failed';
+}
+
+/// A request a polling computer has been handed to answer.
+class ClaimedFileRequest {
+  const ClaimedFileRequest({
+    required this.requestId,
+    required this.requesterDeviceId,
+    required this.op,
+    required this.payload,
+  });
+
+  factory ClaimedFileRequest.fromJson(Map<String, dynamic> json) => ClaimedFileRequest(
+        requestId: json['request_id'] as String? ?? '',
+        requesterDeviceId: json['requester_device_id'] as String? ?? '',
+        op: json['op'] as String? ?? '',
+        payload: json['payload'] is Map ? Map<String, dynamic>.from(json['payload'] as Map) : const {},
+      );
+
+  final String requestId;
+  final String requesterDeviceId;
+  final String op;
+  final Map<String, dynamic> payload;
+}
+
+/// One page of the account's security alerts, newest first.
+class SecurityNotificationPage {
+  const SecurityNotificationPage({
+    required this.items,
+    required this.total,
+    required this.unreadCount,
+  });
+
+  factory SecurityNotificationPage.fromJson(Map<String, dynamic> json) => SecurityNotificationPage(
+        items: _notificationsFrom(json['notifications']),
+        total: (json['total'] as num?)?.toInt() ?? 0,
+        unreadCount: (json['unread_count'] as num?)?.toInt() ?? 0,
+      );
+
+  final List<SecurityNotificationItem> items;
+  final int total;
+  final int unreadCount;
+}
+
+List<SecurityNotificationItem> _notificationsFrom(Object? value) => value is List
+    ? [
+        for (final item in value)
+          if (item is Map) SecurityNotificationItem.fromJson(Map<String, dynamic>.from(item)),
+      ]
+    : const [];
+
+SecurityNotificationItem _notificationOf(Object? wrapped) {
+  final raw = wrapped is Map ? wrapped['notification'] : null;
+  if (raw is! Map) throw ApiException(0, 'The server sent an unreadable security alert.');
+  return SecurityNotificationItem.fromJson(Map<String, dynamic>.from(raw));
+}
+
+List<Map<String, dynamic>> _mapsFrom(Object? value) =>
+    value is List ? value.whereType<Map<String, dynamic>>().toList() : const [];
 
 /// Client for the MindSync backend.
 ///
@@ -235,6 +324,241 @@ class MindSyncApi {
 
   /// Returns the account behind [token]. Throws [ApiException] with status 401 when it has expired.
   Future<Map<String, dynamic>> me(String token) => _get('/v1/me', token: token);
+
+  // ---- Remote file requests: a phone asks one computer to run one file operation ----
+
+  /// Asks [deviceId] to run [op] (for example "read" with path, offset and length). The answer is pending;
+  /// poll [fileRequestStatus]. The server refuses with 409 when that computer is offline.
+  Future<FileRequestStatus> createFileRequest({
+    required String token,
+    required String deviceId,
+    required String op,
+    Map<String, dynamic> payload = const <String, dynamic>{},
+  }) async {
+    final data = await _post('/v1/devices/$deviceId/file-requests', {'op': op, 'payload': payload}, token: token);
+    return FileRequestStatus.fromJson(data);
+  }
+
+  /// Where a file request stands. The server gives up on a request after about two minutes.
+  Future<FileRequestStatus> fileRequestStatus({required String token, required String requestId}) async {
+    final data = await _get('/v1/file-requests/$requestId', token: token);
+    return FileRequestStatus.fromJson(data);
+  }
+
+  /// The requests waiting for this computer, for one that polls instead of keeping its connection open.
+  Future<List<ClaimedFileRequest>> pendingFileRequests(String token) async {
+    final data = await _get('/v1/file-requests/pending', token: token);
+    return [
+      for (final item in _mapsFrom(data['requests'])) ClaimedFileRequest.fromJson(item),
+    ];
+  }
+
+  /// This computer's answer to a request it was given. Returns the request's status afterwards.
+  Future<String> respondFileRequest({
+    required String token,
+    required String requestId,
+    required bool ok,
+    Map<String, dynamic>? result,
+    String? error,
+  }) async {
+    final data = await _post(
+      '/v1/file-requests/$requestId/respond',
+      {'ok': ok, 'result': result, 'error': error},
+      token: token,
+    );
+    return data['status'] as String? ?? '';
+  }
+
+  /// Reports a file operation this computer did on its own, for the activity log. Never file contents.
+  Future<void> logFileActivity({
+    required String token,
+    required String op,
+    Map<String, dynamic> payload = const <String, dynamic>{},
+    bool ok = true,
+    String? error,
+  }) async {
+    await _post('/v1/file-activity', {'op': op, 'payload': payload, 'ok': ok, 'error': error}, token: token);
+  }
+
+  /// Where the live connection is: the relay path and how to authenticate on it.
+  Future<Map<String, dynamic>> relayInfo(String token) => _get('/v1/relay/info', token: token);
+
+  // ---- Security notifications, push tokens and security settings ----
+
+  /// One page of the account's security alerts, newest first.
+  Future<SecurityNotificationPage> securityNotifications({
+    required String token,
+    String? eventType,
+    bool unreadOnly = false,
+    int limit = 50,
+    int offset = 0,
+  }) async {
+    final query = Uri(queryParameters: {
+      if (eventType != null) 'event_type': eventType,
+      if (unreadOnly) 'unread_only': 'true',
+      'limit': '$limit',
+      'offset': '$offset',
+    }).query;
+    final data = await _get('/v1/security-notifications?$query', token: token);
+    return SecurityNotificationPage.fromJson(data);
+  }
+
+  /// Alerts queued for this device while it was offline. With [markDelivered] the server also marks them delivered.
+  Future<List<SecurityNotificationItem>> pendingSecurityNotifications({
+    required String token,
+    bool markDelivered = false,
+  }) async {
+    final suffix = markDelivered ? '?mark_delivered=true' : '';
+    final data = await _get('/v1/security-notifications/pending$suffix', token: token);
+    return _notificationsFrom(data['notifications']);
+  }
+
+  Future<SecurityNotificationItem> securityNotification({required String token, required String id}) async =>
+      _notificationOf(await _get('/v1/security-notifications/$id', token: token));
+
+  /// Marks an alert as delivered to this device, so it is not queued again.
+  Future<void> deliverSecurityNotification({required String token, required String id}) async {
+    await _post('/v1/security-notifications/$id/deliver', const <String, dynamic>{}, token: token);
+  }
+
+  /// Marks one alert read. Returns the server's copy of it.
+  Future<SecurityNotificationItem> readSecurityNotification({required String token, required String id}) async =>
+      _notificationOf(await _post('/v1/security-notifications/$id/read', const <String, dynamic>{}, token: token));
+
+  Future<void> readAllSecurityNotifications(String token) async {
+    await _post('/v1/security-notifications/read-all', const <String, dynamic>{}, token: token);
+  }
+
+  /// "That was me": confirms an alert. Returns the server's copy of it.
+  Future<SecurityNotificationItem> acknowledgeSecurityNotification({required String token, required String id}) async =>
+      _notificationOf(await _post('/v1/security-notifications/$id/acknowledge', const <String, dynamic>{}, token: token));
+
+  /// Registers this install's Android push token (FCM). The install must already be on the account.
+  Future<void> registerPushToken({required String token, required String pushToken}) async {
+    await _post('/v1/push-tokens', {'token': pushToken, 'platform': 'android', 'provider': 'fcm'}, token: token);
+  }
+
+  /// Removes one push token, or every token of this install when [pushToken] is null. Sent on sign-out.
+  Future<void> unregisterPushToken({required String token, String? pushToken}) async {
+    await _delete('/v1/push-tokens', body: pushToken == null ? null : {'token': pushToken}, token: token);
+  }
+
+  Future<({bool loginAlerts, bool securityAlerts})> securitySettings(String token) async {
+    final data = await _get('/v1/security-settings', token: token);
+    return _settingsFrom(data);
+  }
+
+  /// Turns the sign-in and security alerts on or off. Only the settings given are changed.
+  Future<({bool loginAlerts, bool securityAlerts})> updateSecuritySettings({
+    required String token,
+    bool? loginAlerts,
+    bool? securityAlerts,
+  }) async {
+    final data = await _patch(
+      '/v1/security-settings',
+      {
+        if (loginAlerts != null) 'login_alerts_enabled': loginAlerts,
+        if (securityAlerts != null) 'security_alerts_enabled': securityAlerts,
+      },
+      token: token,
+    );
+    return _settingsFrom(data);
+  }
+
+  // ---- Sessions, activity and password ----
+
+  /// The app's presence check. [status] is online, offline, reconnect or last_seen.
+  Future<Map<String, dynamic>> sessionHeartbeat({
+    required String token,
+    String status = 'online',
+    Map<String, dynamic>? device,
+  }) =>
+      _post('/v1/sessions/heartbeat', {'status': status, if (device != null) 'device': device}, token: token);
+
+  /// Where the account is signed in right now, one entry per session, newest first.
+  Future<List<Map<String, dynamic>>> listSessions(String token) async {
+    final data = await _get('/v1/sessions', token: token);
+    return _mapsFrom(data['sessions']);
+  }
+
+  /// Signs one other session out. The server refuses the current session (use sign out for that).
+  Future<Map<String, dynamic>> revokeSession({required String token, required String sessionId}) =>
+      _post('/v1/sessions/$sessionId/revoke', const <String, dynamic>{}, token: token);
+
+  /// The device activity log, newest first. [type] is a comma list or "all"; [sessionIds] filters by sign-in.
+  Future<Map<String, dynamic>> deviceActivity({
+    required String token,
+    String type = 'all',
+    String? from,
+    String? to,
+    List<String> sessionIds = const [],
+    String query = '',
+    int limit = 25,
+    int offset = 0,
+    String? beforeId,
+  }) async {
+    final qs = Uri(queryParameters: {
+      'type': type,
+      if (from != null) 'from': from,
+      if (to != null) 'to': to,
+      if (sessionIds.isNotEmpty) 'device_id': sessionIds.join(','),
+      if (query.isNotEmpty) 'q': query,
+      'limit': '$limit',
+      'offset': '$offset',
+      if (beforeId != null && beforeId.isNotEmpty) 'before_id': beforeId,
+    }).query;
+    return _get('/v1/devices/activity?$qs', token: token);
+  }
+
+  /// The last 20 sign-ins of the account, newest first.
+  Future<List<Map<String, dynamic>>> loginActivity(String token) async {
+    final data = await _get('/v1/activity', token: token);
+    return _mapsFrom(data['events']);
+  }
+
+  /// Changes the password while signed in. [currentPassword] is needed unless the account has none yet.
+  Future<void> changePassword({
+    required String token,
+    required String currentPassword,
+    required String newPassword,
+    bool revokeOtherSessions = false,
+  }) async {
+    await _post(
+      '/v1/auth/password/change',
+      {
+        'current_password': currentPassword,
+        'new_password': newPassword,
+        'revoke_other_sessions': revokeOtherSessions,
+      },
+      token: token,
+    );
+  }
+
+  ({bool loginAlerts, bool securityAlerts}) _settingsFrom(Map<String, dynamic> data) {
+    final s = data['settings'] is Map ? data['settings'] as Map : const {};
+    return (
+      loginAlerts: s['login_alerts_enabled'] == true,
+      securityAlerts: s['security_alerts_enabled'] == true,
+    );
+  }
+
+  Future<Map<String, dynamic>> _patch(String path, Map<String, dynamic> body, {String? token}) async =>
+      _decode(await _sendWithBody('PATCH', path, body: body, token: token));
+
+  /// DELETE that may carry a body (the push-token removal names the token). Returns the parsed reply, or null.
+  Future<dynamic> _delete(String path, {Map<String, dynamic>? body, String? token}) async =>
+      _decodeAny(await _sendWithBody('DELETE', path, body: body, token: token));
+
+  Future<http.Response> _sendWithBody(String method, String path, {Map<String, dynamic>? body, String? token}) =>
+      _send(() async {
+        final request = http.Request(method, Uri.parse('$baseUrl$path'));
+        if (body != null) {
+          request.headers['Content-Type'] = 'application/json';
+          request.body = jsonEncode(body);
+        }
+        if (token != null) request.headers['Authorization'] = 'Bearer $token';
+        return http.Response.fromStream(await _client.send(request));
+      });
 
   Future<Map<String, dynamic>> _get(String path, {String? token}) async {
     final response = await _send(

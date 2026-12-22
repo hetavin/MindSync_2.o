@@ -315,6 +315,12 @@ class FileTransferJob {
   double progress;
   bool completed;
   bool cancelled;
+
+  /// Set when a real download fails; the reason to show.
+  String? error;
+
+  /// Where a real download was saved once it finished.
+  String? savedPath;
 }
 
 class TaughtPhrase {

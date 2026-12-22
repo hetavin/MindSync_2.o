@@ -1,5 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'desktop_ops.dart';
+
+/// Largest piece of a file the "read" op returns in one reply.
+const int _maxReadBytes = 2 * 1024 * 1024;
 
 /// A request that is refused, with the reason shown to the phone.
 class RemoteFileError implements Exception {
@@ -37,6 +43,9 @@ class SharedRoots {
 
   bool get isEmpty => _roots.isEmpty;
 
+  /// The shared folders as they are compared (see [normalizePath]).
+  List<String> get folders => List.unmodifiable(_roots);
+
   /// True when [path] is a shared folder or inside one.
   bool contains(String path) {
     final p = normalizePath(path);
@@ -73,7 +82,9 @@ class RemoteFiles {
     this.wholeComputer = _never,
     String? profileDir,
     this.driveDetails,
-  }) : profileDir = profileDir ?? Platform.environment['USERPROFILE'] ?? r'C:\Users\Public';
+    DesktopOps? desktop,
+  })  : profileDir = profileDir ?? Platform.environment['USERPROFILE'] ?? r'C:\Users\Public',
+        desktop = desktop ?? DesktopOps(runner: const IoProcessRunner(), paused: paused);
 
   static bool _never() => false;
 
@@ -90,6 +101,9 @@ class RemoteFiles {
 
   /// Replaces the PowerShell drive query in tests. Each entry has DeviceID, VolumeName, Size, FreeSpace.
   final Future<List<Map<String, dynamic>>> Function()? driveDetails;
+
+  /// Opens apps, locks, sleeps and changes files inside the shared folders (see desktop_ops.dart).
+  final DesktopOps desktop;
 
   SharedRoots get _roots => SharedRoots([
         ...sharedRootsFrom(sharedFolders(), profileDir),
@@ -108,6 +122,20 @@ class RemoteFiles {
         return drives();
       case 'list':
         return list((args['path'] as String?) ?? '');
+      case 'read':
+        return read(
+          (args['path'] as String?) ?? '',
+          offset: _asInt(args['offset']) ?? 0,
+          length: _asInt(args['length']),
+        );
+      case 'launch':
+      case 'system':
+      case 'mkdir':
+      case 'rename':
+      case 'copy':
+      case 'move':
+      case 'search':
+        return desktop.handle(op, args, _roots);
       default:
         throw RemoteFileError('This computer does not understand that request.');
     }
@@ -201,6 +229,68 @@ class RemoteFiles {
       return (a['name'] as String).toLowerCase().compareTo((b['name'] as String).toLowerCase());
     });
     return {'path': folder, 'entries': entries, 'truncated': truncated};
+  }
+
+  /// One piece of a shared file, for downloads of any size: the phone asks for offset 0,
+  /// 2 MB, 4 MB and so on. Only a file inside a shared folder can be read.
+  Map<String, dynamic> read(String path, {int offset = 0, int? length}) {
+    final roots = _roots;
+    final file = path.trim().replaceAll('/', r'\');
+    if (file.isEmpty) {
+      throw RemoteFileError('Choose a file first.');
+    }
+    if (!roots.contains(file)) {
+      throw RemoteFileError('This file is not shared from this computer.');
+    }
+    final stat = FileStat.statSync(file);
+    if (stat.type == FileSystemEntityType.notFound) {
+      throw RemoteFileError('That file was not found.');
+    }
+    if (stat.type != FileSystemEntityType.file) {
+      throw RemoteFileError('Only files can be downloaded.');
+    }
+    final String real;
+    try {
+      real = File(file).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      throw RemoteFileError('Windows would not open this file.');
+    }
+    // A link inside a shared folder must not lead out of it.
+    if (!roots.contains(real)) {
+      throw RemoteFileError('This file is not shared from this computer.');
+    }
+    final size = stat.size;
+    if (offset < 0 || offset > size) {
+      throw RemoteFileError('Offset $offset is past the end of the file ($size bytes).');
+    }
+    final want = (length ?? _maxReadBytes).clamp(1, _maxReadBytes).toInt();
+    final buffer = Uint8List(want);
+    var got = 0;
+    RandomAccessFile? raf;
+    try {
+      raf = File(file).openSync();
+      raf.setPositionSync(offset);
+      // A read may return less than asked; keep going so that every piece but the last is full.
+      while (got < want) {
+        final n = raf.readIntoSync(buffer, got, want);
+        if (n == 0) break;
+        got += n;
+      }
+    } on FileSystemException {
+      throw RemoteFileError('Windows would not open this file.');
+    } finally {
+      raf?.closeSync();
+    }
+    return {
+      'path': file,
+      'name': file.split(RegExp(r'[\\/]')).last,
+      'size': size,
+      'offset': offset,
+      'length': got,
+      'eof': offset + got >= size,
+      'modified_at': stat.modified.toUtc().toIso8601String(),
+      'content_b64': base64Encode(buffer.sublist(0, got)),
+    };
   }
 
   Future<Map<String, Map<String, dynamic>>> _detailsByLetter() async {

@@ -5,9 +5,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../engine/execution_engine.dart';
 import '../engine/mind_sync_nlu.dart';
 import '../engine/models.dart';
+import '../services/command_routing.dart';
 import '../services/mindsync_api.dart';
 import '../config/app_version.dart';
 import '../services/app_update.dart';
+import '../services/chunked_download.dart';
+import '../services/native_bridge.dart';
+import '../services/notification_inbox.dart';
 import '../services/remote_agent.dart';
 import '../services/remote_files.dart';
 
@@ -26,32 +30,57 @@ enum AuthFlowStage {
 }
 
 class MindSyncStore extends ChangeNotifier {
-  MindSyncStore({MindSyncApi? api, bool runRemoteAgent = false})
-      : api = api ?? MindSyncApi() {
-    _engine = ExecutionEngine(registry: _buildToolRegistry());
+  MindSyncStore({
+    MindSyncApi? api,
+    bool runRemoteAgent = false,
+    DownloadSink? downloadSink,
+    SecurityAlertNotifier? alertNotifier,
+    this.fileRequestPollInterval = const Duration(milliseconds: 300),
+  })  : api = api ?? MindSyncApi(),
+        _downloadSink = downloadSink {
+    _alertNotifier = alertNotifier ?? (Platform.isAndroid ? NativeNotifier(onAction: _onNotificationAction) : null);
     // Only a computer answers file requests. Phones and tests leave this off.
-    _remoteAgent = runRemoteAgent
-        ? RemoteAgent(
-            baseUrl: this.api.baseUrl,
-            files: RemoteFiles(
-              sharedFolders: () => allowedComputerFolders,
-              paused: () => pauseAllRemote,
-              wholeComputer: () => shareWholeComputer,
-            ),
-            onDevices: applyDeviceSnapshot,
-            onRefused: _checkSessionAfterRefusal,
+    final localFiles = runRemoteAgent
+        ? RemoteFiles(
+            sharedFolders: () => allowedComputerFolders,
+            paused: () => pauseAllRemote,
+            wholeComputer: () => shareWholeComputer,
           )
         : null;
+    _localFiles = localFiles;
+    _remoteAgent = localFiles == null
+        ? null
+        : RemoteAgent(
+            baseUrl: this.api.baseUrl,
+            files: localFiles,
+            onDevices: applyDeviceSnapshot,
+            onRefused: _checkSessionAfterRefusal,
+          );
   }
 
   /// Keeps this computer connected for file requests. Null on phones and in tests.
   RemoteAgent? _remoteAgent;
 
-  late final ExecutionEngine _engine;
+  /// This device's own file and desktop handler (the one [_remoteAgent] answers with). Null on phones and in tests.
+  RemoteFiles? _localFiles;
+
+  /// One engine per run, built for that run's target (see [_buildToolRegistry]). Approvals go to the run's engine.
+  final Map<String, ExecutionEngine> _engines = {};
   final MindSyncNlu _nlu = MindSyncNlu();
 
   /// Server connection. Accounts and sessions live on the backend.
   final MindSyncApi api;
+
+  /// How often a real download asks its computer whether the next piece is ready.
+  final Duration fileRequestPollInterval;
+  final DownloadSink? _downloadSink;
+  SecurityAlertNotifier? _alertNotifier;
+
+  /// Security alerts, read state and order, fed from the server (see [NotificationInbox]).
+  final NotificationInbox inbox = NotificationInbox();
+
+  /// The last real listing of each computer: the folder it showed and its entries.
+  final Map<String, ({String path, List<FileEntry> entries})> _listings = {};
 
   // Auth & onboarding
   AuthFlowStage authStage = AuthFlowStage.restoring;
@@ -320,6 +349,7 @@ class MindSyncStore extends ChangeNotifier {
   /// Clears the signed-in state and shows the welcome screen. [notice] says why, when that needs saying.
   void _showWelcome({String? notice}) {
     sessionToken = null;
+    inbox.clearSecurity();
     _remoteAgent?.stop();
     devices.clear();
     pendingDevices = [];
@@ -459,49 +489,66 @@ class MindSyncStore extends ChangeNotifier {
 
   final Set<String> _cancelledRunIds = {};
 
-  Map<String, ToolDef> _buildToolRegistry() {
+  /// The tools one run may use, for its [target]. A real computer or this computer runs the desktop tools
+  /// (see [_toolFn]); every other target keeps the simulated functions.
+  Map<String, ToolDef> _buildToolRegistry(DeviceInfo target) {
     return {
       'fs.find': ToolDef(
         name: 'fs.find',
         requiredArgs: const ['folder'],
         allowedArgs: const {'folder', 'older_than_days', 'name'},
         effect: ToolEffect.read,
-        fn: (args) async {
+        timeoutSeconds: _desktopTimeoutSeconds,
+        fn: _toolFn(target, 'fs.find', (args) async {
           await Future<void>.delayed(const Duration(milliseconds: 550));
           // Real file listings come from the backend; nothing is invented here.
           return {'files': <String>[], 'count': 0};
-        },
+        }),
       ),
       'fs.trash': ToolDef(
         name: 'fs.trash',
         requiredArgs: const ['folder'],
         allowedArgs: const {'folder', 'files', 'count', 'size'},
         effect: ToolEffect.destructive,
-        fn: (args) async {
+        timeoutSeconds: _desktopTimeoutSeconds,
+        fn: _toolFn(target, 'fs.trash', (args) async {
           await Future<void>.delayed(const Duration(milliseconds: 650));
           return {'count': args['count'] ?? 0, 'moved_to': 'Trash'};
-        },
+        }),
       ),
       'app.open': ToolDef(
         name: 'app.open',
         requiredArgs: const ['name'],
         allowedArgs: const {'name', 'file'},
         effect: ToolEffect.write,
-        fn: (args) async {
+        timeoutSeconds: _desktopTimeoutSeconds,
+        fn: _toolFn(target, 'app.open', (args) async {
           await Future<void>.delayed(const Duration(milliseconds: 600));
           final file = args['file']?.toString() ?? '';
           return {'opened': args['name'], 'file': file};
-        },
+        }),
+      ),
+      'app.close': ToolDef(
+        name: 'app.close',
+        requiredArgs: const ['name'],
+        allowedArgs: const {'name'},
+        effect: ToolEffect.write,
+        timeoutSeconds: _desktopTimeoutSeconds,
+        fn: _toolFn(target, 'app.close', (args) async {
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+          return {'closed': args['name']};
+        }),
       ),
       'system.lock': ToolDef(
         name: 'system.lock',
         requiredArgs: const ['confirm'],
         allowedArgs: const {'confirm'},
         effect: ToolEffect.write,
-        fn: (args) async {
+        timeoutSeconds: _desktopTimeoutSeconds,
+        fn: _toolFn(target, 'system.lock', (args) async {
           await Future<void>.delayed(const Duration(milliseconds: 350));
           return {'locked': true};
-        },
+        }),
       ),
       'phone.call': ToolDef(
         name: 'phone.call',
@@ -544,6 +591,47 @@ class MindSyncStore extends ChangeNotifier {
         },
       ),
     };
+  }
+
+  /// A computer answers a desktop request only after it polls for it, so the step waits longer than a simulated one.
+  static const double _desktopTimeoutSeconds = 200;
+
+  /// The function a desktop tool runs for [target]: this computer runs it on itself, a real remote computer
+  /// (online, not a phone) answers it through a file request. Any other target keeps [simulated].
+  Future<Map<String, dynamic>> Function(Map<String, dynamic> args) _toolFn(
+    DeviceInfo target,
+    String tool,
+    Future<Map<String, dynamic>> Function(Map<String, dynamic> args) simulated,
+  ) {
+    if (target.isThisDevice) return (args) => _runOnThisDevice(target, tool, args);
+    if (target.online && !target.isPhone) return (args) => _runOnComputer(target.id, tool, args);
+    return simulated;
+  }
+
+  /// Runs a desktop tool on a real remote computer through a file request. A refusal comes back as a
+  /// [RemoteFileError] with the reason, which the run shows on the step.
+  Future<Map<String, dynamic>> _runOnComputer(String deviceId, String tool, Map<String, dynamic> args) async {
+    final call = _desktopCall(tool, args);
+    if (sessionToken == null) throw RemoteFileError('Sign in again to run commands.');
+    return _runFileRequest(deviceId, call.op, call.payload);
+  }
+
+  /// Runs a desktop tool on this device. Only a computer with a local handler (Windows) can; a phone refuses.
+  Future<Map<String, dynamic>> _runOnThisDevice(DeviceInfo target, String tool, Map<String, dynamic> args) async {
+    final files = _localFiles;
+    if (files == null || !Platform.isWindows) {
+      throw RemoteFileError(target.isPhone
+          ? "This phone can't do that."
+          : "This computer can't do that from the command bar yet.");
+    }
+    final call = _desktopCall(tool, args);
+    return files.handle(call.op, call.payload);
+  }
+
+  static DesktopCall _desktopCall(String tool, Map<String, dynamic> args) {
+    final call = desktopCallFor(tool, args);
+    if (call == null) throw RemoteFileError("This computer can't do that from the command bar yet.");
+    return call;
   }
 
   /// Null when no devices are signed in yet.
@@ -682,9 +770,11 @@ class MindSyncStore extends ChangeNotifier {
     );
 
     runs.insert(0, record);
+    final engine = ExecutionEngine(registry: _buildToolRegistry(target));
+    _engines[runId] = engine;
     notifyListeners();
 
-    unawaited(_executeRecord(record, plan, target));
+    unawaited(_executeRecord(record, plan, target, engine));
     return record;
   }
 
@@ -692,8 +782,9 @@ class MindSyncStore extends ChangeNotifier {
     RunRecord record,
     ExecutionPlan plan,
     DeviceInfo target,
+    ExecutionEngine engine,
   ) async {
-    final ok = await _engine.runPlan(
+    final ok = await engine.runPlan(
       runId: record.runId,
       plan: plan,
       stepStates: record.steps,
@@ -785,7 +876,7 @@ class MindSyncStore extends ChangeNotifier {
     final r = runs[idx];
     // If this run was a seeded static run (not currently suspended in engine), update directly:
     final step = r.steps.firstWhere((s) => s.id == stepId);
-    _engine.resolveApproval(runId, stepId, true);
+    _engines[runId]?.resolveApproval(runId, stepId, true);
     if (step.status == StepStatus.waitingApproval) {
       step.status = StepStatus.succeeded;
       step.subtitle = 'Approved & done in 0.6 s';
@@ -806,7 +897,7 @@ class MindSyncStore extends ChangeNotifier {
     final idx = runs.indexWhere((r) => r.runId == runId);
     if (idx == -1) return;
     final r = runs[idx];
-    _engine.resolveApproval(runId, stepId, false);
+    _engines[runId]?.resolveApproval(runId, stepId, false);
     final step = r.steps.firstWhere((s) => s.id == stepId);
     step.status = StepStatus.skipped;
     step.subtitle = 'Denied by you';
@@ -836,7 +927,7 @@ class MindSyncStore extends ChangeNotifier {
         }
       }
       r.status = RunBadgeStatus.failed;
-      _engine.resolveApproval(runId, r.approval?.stepId ?? 's2', false);
+      _engines[runId]?.resolveApproval(runId, r.approval?.stepId ?? 's2', false);
     }
     notifyListeners();
   }
@@ -904,9 +995,11 @@ class MindSyncStore extends ChangeNotifier {
   bool _checkingUpdate = false;
   int _updateAttempts = 0;
   Timer? _updateRetry;
+  bool _disposed = false;
 
   @override
   void dispose() {
+    _disposed = true;
     _updateRetry?.cancel();
     super.dispose();
   }
@@ -920,7 +1013,43 @@ class MindSyncStore extends ChangeNotifier {
   }) async {
     final token = sessionToken;
     if (token == null) throw ApiException(401, 'Sign in again to browse files.');
-    return api.deviceFiles(token: token, deviceId: deviceId, op: op, path: path);
+    final reply = await api.deviceFiles(token: token, deviceId: deviceId, op: op, path: path);
+    if (op == 'list') {
+      final folder = reply['path'] is String ? reply['path'] as String : path;
+      _listings[deviceId] = (path: folder, entries: _fileRowsFrom(reply['entries'], folder));
+    }
+    return reply;
+  }
+
+  /// The listed entries as rows for the Files screen. An entry's id is its full path on the computer,
+  /// which is how a download finds the file.
+  static List<FileEntry> _fileRowsFrom(Object? raw, String folder) {
+    final base = folder.replaceAll(RegExp(r'[\\/]+$'), '');
+    return [
+      for (final e in raw is List ? raw.whereType<Map>() : const <Map>[])
+        () {
+          final name = '${e['name'] ?? ''}';
+          final isFolder = e['is_dir'] == true;
+          final size = (e['size'] as num?)?.toInt() ?? 0;
+          final modified = '${e['modified'] ?? ''}';
+          final date = modified.length >= 10 ? modified.substring(0, 10) : modified;
+          return FileEntry(
+            id: '$base\\$name',
+            name: name,
+            isFolder: isFolder,
+            metaText: isFolder ? 'Folder · $date' : '${_sizeLabel(size)} · $date',
+            dateLabel: date,
+            sizeBytes: isFolder ? 0 : size,
+          );
+        }(),
+    ];
+  }
+
+  static String _sizeLabel(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
   }
 
   /// Applies a device list pushed by the server over the live connection.
@@ -1171,17 +1300,41 @@ class MindSyncStore extends ChangeNotifier {
   }
 
   // Files & Transfers
+  /// How to start each real download again (see [retryTransfer]). Keyed by job; simulated jobs have none.
+  final Map<FileTransferJob, Future<void> Function()> _restarts = {};
+
+  /// The rows the Files screen shows for a computer's folder. Only a folder that was really listed
+  /// (from the remote files screen) is shown, and only when its path ends with [path]; nothing is invented.
   List<FileEntry> getFilesForDevice(String deviceId, List<String> path) {
-    // Real file listings come from the backend; none are stored or invented here.
-    return const [];
+    final listing = _listings[deviceId];
+    if (listing == null || path.isEmpty) return const [];
+    final folder = listing.path.replaceAll(RegExp(r'[\\/]+$'), '').toLowerCase();
+    final wanted = '\\${path.join('\\')}'.toLowerCase();
+    return folder.endsWith(wanted) ? listing.entries : const [];
   }
 
-  void startFileTransfers({
+  /// Starts one transfer per file. Without [chunkFetcher] and [downloadSink] a transfer shows the
+  /// simulated progress it always has. With both, each file is really downloaded in pieces from
+  /// the computer (see [downloadInChunks]). The returned future completes once those real
+  /// downloads have finished, failed or been cancelled; it completes at once for simulated ones.
+  Future<void> startFileTransfers({
     required List<FileEntry> files,
     required String sourceDeviceName,
     required String destDeviceName,
-  }) {
+    ChunkFetcher Function(FileEntry file)? chunkFetcher,
+    DownloadSink? downloadSink,
+  }) async {
+    final source = _remoteComputerNamed(sourceDeviceName);
+    final toThisDevice = _isThisDeviceName(destDeviceName);
+    final running = <Future<void>>[];
     for (final f in files) {
+      // A file on a real computer that is online, sent to this device, is downloaded for real.
+      // Anything else (a demo entry, an offline computer, another device) keeps the simulated progress.
+      final ChunkFetcher? fetch = chunkFetcher != null
+          ? chunkFetcher(f)
+          : (source != null && source.online && toThisDevice && _isComputerPath(f.id)
+              ? _remoteChunkFetcher(source.id, f.id)
+              : null);
       final job = FileTransferJob(
         id: 'tx_${DateTime.now().millisecondsSinceEpoch}_${f.id}',
         fileName: f.name,
@@ -1189,9 +1342,15 @@ class MindSyncStore extends ChangeNotifier {
         destDeviceName: destDeviceName,
         totalLabel: f.metaText.split(' · ').first,
         transferredLabel: '0%',
-        progress: 0.12,
+        progress: fetch != null ? 0 : 0.12,
       );
       transfers.insert(0, job);
+      if (fetch != null) {
+        final sink = downloadSink ?? _downloadSink ?? defaultDownloadSink();
+        _restarts[job] = () => _runRealTransfer(job, f.name, fetch, sink);
+        running.add(_runRealTransfer(job, f.name, fetch, sink));
+        continue;
+      }
       Timer.periodic(const Duration(milliseconds: 350), (timer) {
         if (job.cancelled || job.completed) {
           timer.cancel();
@@ -1210,6 +1369,156 @@ class MindSyncStore extends ChangeNotifier {
       });
     }
     notifyListeners();
+    await Future.wait(running);
+  }
+
+  /// Downloads one file in pieces into [sink]. Cancelling the job stops it at the next piece.
+  Future<void> _runRealTransfer(FileTransferJob job, String name, ChunkFetcher fetch, DownloadSink sink) async {
+    try {
+      final where = await downloadInChunks(
+        name: name,
+        fetchChunk: (offset) {
+          if (job.cancelled) throw const DownloadCancelled();
+          return fetch(offset);
+        },
+        sink: sink,
+        isCancelled: () => job.cancelled,
+        onProgress: (done, total) {
+          job.progress = total <= 0 ? 1.0 : (done / total).clamp(0.0, 1.0).toDouble();
+          job.transferredLabel = '${(job.progress * 100).round()}%';
+          _notifyIfAlive();
+        },
+      );
+      job.savedPath = where;
+      job.progress = 1.0;
+      job.completed = true;
+      job.transferredLabel = 'done';
+    } on DownloadCancelled {
+      // cancelActiveTransfers has already removed the job; its temp file is discarded.
+    } catch (e) {
+      job.error = e.toString();
+      job.transferredLabel = 'failed';
+    }
+    _notifyIfAlive();
+  }
+
+  void _notifyIfAlive() {
+    if (!_disposed) notifyListeners();
+  }
+
+  /// The computer with this name on the account, when it is a real one (not this device, not a phone).
+  DeviceInfo? _remoteComputerNamed(String name) {
+    for (final d in devices) {
+      if (d.name == name && !d.isThisDevice && !d.isPhone) return d;
+    }
+    return null;
+  }
+
+  /// The Download button names this device "This phone"; a computer's own name also means this device.
+  bool _isThisDeviceName(String name) =>
+      name == 'This phone' || (currentDeviceName.isNotEmpty && name == currentDeviceName);
+
+  static final RegExp _windowsPath = RegExp(r'^[A-Za-z]:[\\/]');
+
+  /// A file listed from a computer has its full path (for example C:\Users\me\Documents\a.pdf) as its id.
+  static bool _isComputerPath(String id) => _windowsPath.hasMatch(id);
+
+  /// Downloads one piece of [path] from [deviceId] through a file request. The computer answers its own piece.
+  ChunkFetcher _remoteChunkFetcher(String deviceId, String path) =>
+      (offset) => _runFileRequest(deviceId, 'read', {'path': path, 'offset': offset, 'length': chunkBytes});
+
+  /// Asks [deviceId] to run [op] and waits for the answer. A refused or failed request throws a
+  /// [RemoteFileError] with the reason to show; an offline computer is refused by the server (409).
+  Future<Map<String, dynamic>> _runFileRequest(String deviceId, String op, Map<String, dynamic> payload) async {
+    final token = sessionToken;
+    if (token == null) throw RemoteFileError('Sign in again to download files.');
+    final ticket = await api.createFileRequest(token: token, deviceId: deviceId, op: op, payload: payload);
+    final deadline = DateTime.now().add(const Duration(minutes: 3));
+    while (true) {
+      await Future<void>.delayed(fileRequestPollInterval);
+      final status = await api.fileRequestStatus(token: token, requestId: ticket.requestId);
+      if (status.status == 'completed') return status.result ?? const <String, dynamic>{};
+      if (status.status == 'failed') {
+        throw RemoteFileError(status.error ?? 'The computer could not send that.');
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw RemoteFileError('The computer did not answer in time.');
+      }
+    }
+  }
+
+  // Security alerts. The server's list and queue feed [inbox]; read and "That was me" go back to the server.
+
+  /// Loads the account's security alerts into [inbox], newest first.
+  Future<void> syncSecurityNotifications() async {
+    final token = sessionToken;
+    if (token == null) return;
+    final page = await api.securityNotifications(token: token);
+    inbox.loadSecurityHistory(page.items);
+    notifyListeners();
+  }
+
+  /// Takes what the server queued for this device, and any "That was me" tapped on a system notification
+  /// while the app was closed. A new alert is kept as it arrives, and the server is told it was delivered.
+  /// With [appInForeground] false it is also raised as a system notification.
+  Future<void> checkPendingSecurityNotifications({bool appInForeground = true}) async {
+    final token = sessionToken;
+    if (token == null) return;
+    for (final id in await _alertNotifier?.takePendingAcks() ?? const <String>[]) {
+      try {
+        await acknowledgeSecurityNotification(id);
+      } catch (_) {
+        // The alert stays unconfirmed on the server; the next sync can show it again.
+      }
+    }
+    final items = await api.pendingSecurityNotifications(token: token);
+    for (final item in items) {
+      final arrival = inbox.receive(item, appInForeground: appInForeground);
+      if (arrival == SecurityArrival.inApp || arrival == SecurityArrival.background) {
+        try {
+          await api.deliverSecurityNotification(token: token, id: item.id);
+        } catch (_) {}
+      }
+      if (arrival == SecurityArrival.background) await _alertNotifier?.show(item);
+    }
+    notifyListeners();
+  }
+
+  /// Marks one alert read here at once, then on the server.
+  Future<void> markSecurityNotificationRead(String id) async {
+    inbox.markSecurityRead(id, DateTime.now());
+    notifyListeners();
+    final token = sessionToken;
+    if (token == null) return;
+    inbox.upsertSecurity(await api.readSecurityNotification(token: token, id: id));
+    notifyListeners();
+  }
+
+  Future<void> markAllSecurityNotificationsRead() async {
+    inbox.markAllSecurityRead(DateTime.now());
+    notifyListeners();
+    final token = sessionToken;
+    if (token == null) return;
+    await api.readAllSecurityNotifications(token);
+  }
+
+  /// "That was me": clears the system notification and confirms the alert on the server.
+  Future<void> acknowledgeSecurityNotification(String id) async {
+    final token = sessionToken;
+    if (token == null) return;
+    await _alertNotifier?.cancel(id);
+    inbox.upsertSecurity(await api.acknowledgeSecurityNotification(token: token, id: id));
+    notifyListeners();
+  }
+
+  /// A notification button tapped while the app is open.
+  Future<void> _onNotificationAction(String id, String action) async {
+    if (action != 'ack') return;
+    try {
+      await acknowledgeSecurityNotification(id);
+    } catch (_) {
+      // Still unconfirmed on the server; the next sync can confirm it.
+    }
   }
 
   void cancelActiveTransfers() {
@@ -1220,5 +1529,23 @@ class MindSyncStore extends ChangeNotifier {
     }
     transfers.removeWhere((t) => t.cancelled);
     notifyListeners();
+  }
+
+  /// Stops one transfer that is still running. Its row stays, marked cancelled; nothing is kept.
+  void cancelTransfer(FileTransferJob job) {
+    if (job.completed || job.cancelled || job.error != null) return;
+    job.cancelled = true;
+    notifyListeners();
+  }
+
+  /// Starts a failed real download again from the beginning, on the same row. Does nothing for other jobs.
+  Future<void> retryTransfer(FileTransferJob job) async {
+    final restart = _restarts[job];
+    if (restart == null || job.error == null || job.completed || job.cancelled) return;
+    job.error = null;
+    job.progress = 0;
+    job.transferredLabel = '0%';
+    notifyListeners();
+    await restart();
   }
 }

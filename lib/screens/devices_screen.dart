@@ -4,6 +4,7 @@ import '../engine/models.dart';
 import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
 import '../widgets/mindsync_widgets.dart';
+import '../widgets/storage_widgets.dart';
 import 'files_screen.dart';
 import 'remote_files_screen.dart';
 
@@ -114,15 +115,29 @@ class _DevicesScreenState extends State<DevicesScreen> {
             else
               ...store.devices.map((d) => Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: _PhoneDeviceCard(
-                    device: d,
-                    onTap: () {
-                      if (d.isThisDevice && d.kind == DeviceKind.windows) {
-                        openFlow<void>(context, (_) => Scaffold( backgroundColor: c.scaffoldBg, body: SafeArea( child: SingleChildScrollView( padding: const EdgeInsets.all(20), child: Column( crossAxisAlignment: CrossAxisAlignment.start, children: [ BackHeader( backLabel: 'Devices', onBack: () => closeFlow(context), ), const SizedBox(height: 8), RemoteCommandsComputerPanel(store: store), ], ), ), ), ));
-                      } else {
-                        openFlow<void>(context, (_) => DeviceDetailScreen( store: store, deviceId: d.id, ));
-                      }
-                    },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _PhoneDeviceCard(
+                        device: d,
+                        onTap: () {
+                          if (d.isThisDevice && d.kind == DeviceKind.windows) {
+                            openFlow<void>(context, (_) => Scaffold( backgroundColor: c.scaffoldBg, body: SafeArea( child: SingleChildScrollView( padding: const EdgeInsets.all(20), child: Column( crossAxisAlignment: CrossAxisAlignment.start, children: [ BackHeader( backLabel: 'Devices', onBack: () => closeFlow(context), ), const SizedBox(height: 8), RemoteCommandsComputerPanel(store: store), ], ), ), ), ));
+                          } else {
+                            openFlow<void>(context, (_) => DeviceDetailScreen( store: store, deviceId: d.id, ));
+                          }
+                        },
+                      ),
+                      if (!d.isPhone)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: ComputerStorageSection(
+                            key: ValueKey('storage-${d.id}-${d.online}'),
+                            store: store,
+                            device: d,
+                          ),
+                        ),
+                    ],
                   ),
                 )),
           ] else ...[
@@ -408,15 +423,28 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 const SizedBox(width: 22),
                 Expanded(
                   child: SingleChildScrollView(
-                    child: selected.isThisDevice
-                        ? RemoteCommandsComputerPanel(store: store)
-                        : DeviceDetailBody(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!selected.isPhone) ...[
+                          ComputerStorageSection(
+                            key: ValueKey('storage-${selected.id}-${selected.online}'),
                             store: store,
                             device: selected,
-                            onRemoved: () {
-                              setState(() => _selectedDesktopDeviceId = null);
-                            },
                           ),
+                          const SizedBox(height: 18),
+                        ],
+                        selected.isThisDevice
+                            ? RemoteCommandsComputerPanel(store: store)
+                            : DeviceDetailBody(
+                                store: store,
+                                device: selected,
+                                onRemoved: () {
+                                  setState(() => _selectedDesktopDeviceId = null);
+                                },
+                              ),
+                      ],
+                    ),
                   ),
                 ),
               ],

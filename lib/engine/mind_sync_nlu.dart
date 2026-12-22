@@ -1,4 +1,6 @@
+import '../services/command_routing.dart';
 import 'models.dart';
+import 'pc_commands.dart';
 
 enum NluOutcomeKind {
   readyPlan,
@@ -253,8 +255,11 @@ class MindSyncNlu {
       );
     }
 
-    // 7. Lock screen
-    if (lower.contains('lock')) {
+    // What the computer is asked to do, if it is a clear PC request ("lock my pc", "open chrome").
+    final pc = parsePcCommand(trimmed);
+
+    // 7. Lock screen. Only a clear lock request, never a word that merely contains "lock" ("block ads").
+    if (pc != null && pc.action == 'lock') {
       return NluResult(
         kind: NluOutcomeKind.readyPlan,
         commandText: trimmed,
@@ -275,8 +280,34 @@ class MindSyncNlu {
       );
     }
 
-    // 8. Open an app or general open app/file (no file names are assumed)
-    if (lower.contains('sales') || lower.contains('open') || lower.contains('excel')) {
+    // 8. Open an app the desktop can open ("open chrome on my pc"): one app.open step, nothing else.
+    if (pc != null && desktopAppIds.contains(pc.action)) {
+      return NluResult(
+        kind: NluOutcomeKind.readyPlan,
+        commandText: trimmed,
+        targetDevice: target,
+        understoodAs: 'Open ${pc.label} · on ${target.name}',
+        plan: ExecutionPlan(
+          goal: 'Open ${pc.label}',
+          targetDeviceId: target.id,
+          steps: [
+            PlanStep(
+              id: 's1',
+              tool: 'app.open',
+              title: 'Open ${pc.label}',
+              args: {'name': pc.action},
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Demo phrases only (sales, excel, notes). These keep their canned plan. Any other "open ..." request
+    // is not understood, rather than sent with a made-up file search.
+    final demoOpen = lower.contains('sales') ||
+        lower.contains('excel') ||
+        (lower.contains('open') && lower.contains('notes'));
+    if (demoOpen) {
       final appName = lower.contains('notes')
           ? 'Notes'
           : (lower.contains('excel') || lower.contains('sales') ? 'Excel' : trimmed);

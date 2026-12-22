@@ -5,6 +5,7 @@ import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
 import '../widgets/mindsync_widgets.dart';
 import '../widgets/update_notice_card.dart';
+import 'google_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.store});
@@ -181,6 +182,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          MindSyncCard(
+            child: _SettingsRowTile(
+              iconBg: c.green,
+              iconColor: Colors.white,
+              icon: Icons.cloud_outlined,
+              title: 'Google',
+              onTap: () => _pushSubpage(
+                context,
+                GoogleScreen(baseUrl: store.api.baseUrl, token: store.sessionToken ?? ''),
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -720,6 +734,20 @@ class _DesktopAccountPanel extends StatelessWidget {
                 ],
               );
             }),
+          ),
+        ),
+        const SizedBox(height: 18),
+        const SectionLabel('GOOGLE', uppercase: true),
+        MindSyncCard(
+          child: ListTile(
+            leading: Icon(Icons.cloud_outlined, color: c.secondaryLabel),
+            title: const Text('Google', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('Gmail, Contacts and Calendar'),
+            trailing: Icon(Icons.chevron_right_rounded, color: c.secondaryLabel),
+            onTap: () => openFlow<void>(
+              context,
+              (_) => GoogleScreen(baseUrl: store.api.baseUrl, token: store.sessionToken ?? ''),
+            ),
           ),
         ),
         const SizedBox(height: 18),

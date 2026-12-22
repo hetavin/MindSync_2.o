@@ -4,6 +4,7 @@ import '../engine/models.dart';
 import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
 import '../widgets/mindsync_widgets.dart';
+import '../widgets/transfer_widgets.dart';
 
 /// Desktop Files Tab (Screen 43)
 class DesktopFilesScreen extends StatefulWidget {
@@ -452,7 +453,11 @@ class _DesktopFilesScreenState extends State<DesktopFilesScreen> {
                                         children: [
                                           if (i > 0)
                                             Divider(height: 18, color: c.divider),
-                                          _TransferRow(job: t),
+                                          TransferJobRow(
+                                            job: t,
+                                            onCancel: () => store.cancelTransfer(t),
+                                            onRetry: () => store.retryTransfer(t),
+                                          ),
                                         ],
                                       );
                                     }),
@@ -537,74 +542,6 @@ class _DeviceDropdownPill extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _TransferRow extends StatelessWidget {
-  const _TransferRow({required this.job});
-
-  final FileTransferJob job;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = context.msColors;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(Icons.description_outlined, size: 19, color: c.secondaryLabel),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    job.fileName,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: c.label,
-                    ),
-                  ),
-                  Text(
-                    'To ${job.destDeviceName} · ${job.transferredLabel}',
-                    style: TextStyle(fontSize: 12, color: c.secondaryLabel),
-                  ),
-                ],
-              ),
-            ),
-            if (job.completed)
-              CircleAvatar(
-                radius: 11,
-                backgroundColor: c.greenSoft,
-                child: Icon(Icons.check_rounded, size: 14, color: c.green),
-              )
-            else
-              Text(
-                '${(job.progress * 100).round()}%',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: c.secondaryLabel,
-                ),
-              ),
-          ],
-        ),
-        if (!job.completed) ...[
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              value: job.progress,
-              minHeight: 4,
-              backgroundColor: c.fill,
-              color: c.blue,
-            ),
-          ),
-        ],
-      ],
     );
   }
 }
@@ -1072,7 +1009,11 @@ class TransferProgressScreen extends StatelessWidget {
                             return Column(
                               children: [
                                 if (i > 0) Divider(height: 18, color: c.divider),
-                                _TransferRow(job: store.transfers[i]),
+                                TransferJobRow(
+                                  job: store.transfers[i],
+                                  onCancel: () => store.cancelTransfer(store.transfers[i]),
+                                  onRetry: () => store.retryTransfer(store.transfers[i]),
+                                ),
                               ],
                             );
                           }),
