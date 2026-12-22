@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../config/app_version.dart';
 import '../widgets/flow_popup.dart';
 import '../state/mind_sync_store.dart';
 import '../theme/mindsync_theme.dart';
@@ -189,12 +190,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               iconColor: Colors.white,
               icon: Icons.arrow_upward_rounded,
               title: 'About MindSync',
-              trailingText: 'Version 0.1',
+              trailingText: 'Version $kAppVersion',
               onTap: () {
                 showAboutDialog(
                   context: context,
                   applicationName: 'MindSync',
-                  applicationVersion: 'Version 0.1 · design preview',
+                  applicationVersion: 'Version $kAppVersion',
                 );
               },
             ),
@@ -631,7 +632,7 @@ class _DesktopGeneralPanel extends StatelessWidget {
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
                           color: c.label)),
-                  Text('Version 0.1 · design preview',
+                  Text('Version $kAppVersion',
                       style: TextStyle(fontSize: 12.5, color: c.secondaryLabel)),
                 ],
               ),
