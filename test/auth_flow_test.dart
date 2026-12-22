@@ -8,7 +8,10 @@ import 'package:mindsync/state/mind_sync_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A fake server that behaves like the backend's auth endpoints.
-MindSyncApi fakeServer({String validCode = '123456', String token = 'tok-1'}) {
+///
+/// [signUpEndedStatus] makes the sign-up verify and resend calls answer like a finished or missing sign-up
+/// (404 = nothing waiting, 409 = account already created).
+MindSyncApi fakeServer({String validCode = '123456', String token = 'tok-1', int? signUpEndedStatus}) {
   return MindSyncApi(
     baseUrl: 'https://example.test',
     client: MockClient((request) async {
@@ -20,6 +23,9 @@ MindSyncApi fakeServer({String validCode = '123456', String token = 'tok-1'}) {
             201,
           );
         case '/v1/auth/signup/verify':
+          if (signUpEndedStatus != null) {
+            return http.Response('{"detail":"ended"}', signUpEndedStatus);
+          }
           if (body['code'] == validCode && body['password'] == 'correct horse battery') {
             return http.Response(
               '{"account_id":"acc1","email":"a@example.com","token":"$token",'
@@ -29,7 +35,18 @@ MindSyncApi fakeServer({String validCode = '123456', String token = 'tok-1'}) {
           }
           return http.Response('{"detail":"invalid email, password or code"}', 401);
         case '/v1/auth/signup/resend':
+          if (signUpEndedStatus != null) {
+            return http.Response('{"detail":"ended"}', signUpEndedStatus);
+          }
           return http.Response('{"sent":true,"expires_in":600}', 200);
+        case '/v1/auth/recovery-codes':
+          if (request.headers['Authorization'] != 'Bearer $token') {
+            return http.Response('{"detail":"sign in required"}', 401);
+          }
+          if (body['password'] != 'correct horse battery') {
+            return http.Response('{"detail":"invalid password"}', 401);
+          }
+          return http.Response('{"recovery_codes":["NEW1-AAAA-BBBB","NEW2-CCCC-DDDD"],"note":"..."}', 200);
         case '/v1/auth/code/send':
           return http.Response('{"sent":true,"expires_in":600}', 200);
         case '/v1/auth/signin':
@@ -129,6 +146,67 @@ void main() {
 
     expect(await store.resendCode(), isNull);
     expect(seen.last, '/v1/auth/signup/resend');
+  });
+
+  test('a sign-up verify answered 404 sends the user back to start again', () async {
+    final store = MindSyncStore(api: fakeServer(signUpEndedStatus: 404));
+    await store.beginSignUp(email: 'a@example.com', password: 'correct horse battery');
+
+    final error = await store.verifySignUpCode('123456');
+    expect(error, 'ended');
+    expect(store.lastAuthStatus, 404);
+    expect(store.sessionToken, isNull);
+  });
+
+  test('a sign-up verify answered 409 means the account exists, so sign-in is the next step', () async {
+    final store = MindSyncStore(api: fakeServer(signUpEndedStatus: 409));
+    await store.beginSignUp(email: 'a@example.com', password: 'correct horse battery');
+
+    expect(await store.verifySignUpCode('123456'), 'ended');
+    expect(store.lastAuthStatus, 409);
+    expect(store.sessionToken, isNull);
+  });
+
+  test('a resend answered 404 is reported with its status', () async {
+    final store = MindSyncStore(api: fakeServer(signUpEndedStatus: 404));
+    await store.beginSignUp(email: 'a@example.com', password: 'correct horse battery');
+
+    expect(await store.resendCode(), 'ended');
+    expect(store.lastAuthStatus, 404);
+  });
+
+  test('a lost verify answer explains that the account may already exist', () async {
+    final api = MindSyncApi(
+      baseUrl: 'https://example.test',
+      client: MockClient((request) async {
+        if (request.url.path == '/v1/auth/signup') {
+          return http.Response('{"email":"a@example.com","code_sent":true,"expires_in":600,"note":"..."}', 201);
+        }
+        throw http.ClientException('connection reset');
+      }),
+    );
+    final store = MindSyncStore(api: api);
+    await store.beginSignUp(email: 'a@example.com', password: 'correct horse battery');
+
+    final error = await store.verifySignUpCode('123456');
+    expect(store.lastAuthStatus, 0);
+    expect(error, contains('If your account was created'));
+    expect(error, contains('Settings'));
+  });
+
+  test('new recovery codes need the password and are shown once', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = MindSyncStore(api: fakeServer())..authStage = AuthFlowStage.signIn;
+    await store.beginSignIn(email: 'a@example.com', password: 'correct horse battery');
+    expect(await store.verifyCode('123456'), isNull);
+
+    expect(await store.regenerateRecoveryCodes('wrong password'), 'invalid password');
+    expect(store.recoveryCode, isEmpty);
+
+    expect(await store.regenerateRecoveryCodes('correct horse battery'), isNull);
+    expect(store.recoveryCode, 'NEW1-AAAA-BBBB\nNEW2-CCCC-DDDD');
+    store.finishRecoveryCodes();
+    expect(store.recoveryCode, isEmpty);
   });
 
   test('sign out everywhere ends the sessions on the server and on this computer', () async {

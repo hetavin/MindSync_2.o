@@ -84,6 +84,31 @@ void main() {
     );
   });
 
+  test('regenerating recovery codes sends the password with the session token', () async {
+    final api = apiWith((request) {
+      expect(request.url.path, '/v1/auth/recovery-codes');
+      expect(request.headers['Authorization'], 'Bearer tok-1');
+      expect(request.body, contains('"password":"correct horse battery"'));
+      return http.Response('{"recovery_codes":["NEW1-AAAA-BBBB"],"note":"..."}', 200);
+    });
+
+    expect(
+      await api.regenerateRecoveryCodes(token: 'tok-1', password: 'correct horse battery'),
+      ['NEW1-AAAA-BBBB'],
+    );
+  });
+
+  test('a wrong password for regenerating recovery codes shows the server message', () async {
+    final api = apiWith((_) => http.Response('{"detail":"invalid password"}', 401));
+
+    expect(
+      () => api.regenerateRecoveryCodes(token: 'tok-1', password: 'nope'),
+      throwsA(isA<ApiException>()
+          .having((e) => e.statusCode, 'status', 401)
+          .having((e) => e.message, 'message', 'invalid password')),
+    );
+  });
+
   test('an unreachable server gives a readable message with status 0', () async {
     final api = MindSyncApi(
       baseUrl: 'https://example.test',
