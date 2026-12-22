@@ -49,6 +49,13 @@ The repository root has `render.yaml`, a Render Blueprint for this folder.
 
 The disk needs a paid instance type. Without one, the database is lost on every restart.
 
+The Blueprint also creates a cron job, `mindsync-backend-keep-alive`, that runs
+`python scripts/keep_alive.py` every 10 minutes. It calls `/v1/health` on the web service so
+the free instance does not sleep. It exits with status 1 when the service does not answer,
+which marks the run as failed in Render. The cron job uses the `starter` plan, because Render
+bills cron jobs separately from web services. To run it locally, set `MINDSYNC_BACKEND_HOST`
+to the host or URL and run the script.
+
 ## Tests
 
 ```
