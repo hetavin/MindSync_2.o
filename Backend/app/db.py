@@ -151,12 +151,219 @@ CREATE TABLE IF NOT EXISTS pending_signups (
     attempts      INTEGER NOT NULL DEFAULT 0,
     sent_at       REAL NOT NULL
 );
+
+-- Google sign-in: one Google subject per MindSync account, and one account per Google subject.
+CREATE TABLE IF NOT EXISTS google_identities (
+    google_sub  TEXT PRIMARY KEY,
+    account_id  TEXT NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at  REAL NOT NULL
+);
+
+-- A Google sign-in started by a client, until the client collects its session. Only hashes of the client's id are stored.
+CREATE TABLE IF NOT EXISTS google_logins (
+    id            TEXT PRIMARY KEY,
+    login_id_hash TEXT NOT NULL UNIQUE,
+    state         TEXT NOT NULL UNIQUE,
+    code_verifier TEXT NOT NULL,
+    account_id    TEXT,
+    error         TEXT,
+    created_at    REAL NOT NULL,
+    completed_at  REAL,
+    consumed_at   REAL
+);
+
+-- A Google Workspace connection started by an account, until the client collects the result.
+CREATE TABLE IF NOT EXISTS google_connects (
+    id              TEXT PRIMARY KEY,
+    account_id      TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    connect_id_hash TEXT NOT NULL UNIQUE,
+    state           TEXT NOT NULL UNIQUE,
+    code_verifier   TEXT NOT NULL,
+    error           TEXT,
+    created_at      REAL NOT NULL,
+    completed_at    REAL,
+    consumed_at     REAL
+);
+
+-- The tokens of an account's Google Workspace connection. Both tokens are encrypted before they are stored.
+CREATE TABLE IF NOT EXISTS google_integrations (
+    account_id        TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    google_email      TEXT,
+    scopes            TEXT NOT NULL DEFAULT '',
+    access_token_enc  TEXT,
+    refresh_token_enc TEXT,
+    token_expires_at  REAL,
+    connected_at      REAL NOT NULL,
+    updated_at        REAL NOT NULL
+);
+
+-- Security notifications: sign-ins, password changes, settings changes and removed sessions, shared with the
+-- account's other active devices. The source device is kept as a name snapshot, so the history stays readable.
+CREATE TABLE IF NOT EXISTS security_notifications (
+    id                        TEXT PRIMARY KEY,
+    account_id                TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    event_type                TEXT NOT NULL,
+    severity                  TEXT NOT NULL,
+    title                     TEXT NOT NULL,
+    message                   TEXT NOT NULL,
+    source_device_id          TEXT,
+    device_name               TEXT,
+    device_type               TEXT,
+    platform                  TEXT,
+    ip                        TEXT,
+    location                  TEXT,
+    details_json              TEXT NOT NULL DEFAULT '{}',
+    created_at                REAL NOT NULL,
+    read_at                   REAL,
+    acknowledged_at           REAL,
+    acknowledged_by_device_id TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_secnotif_account ON security_notifications (account_id, created_at);
+
+-- One row per notification and recipient device. It stays pending until the device collects or reads it.
+CREATE TABLE IF NOT EXISTS security_deliveries (
+    notification_id TEXT NOT NULL REFERENCES security_notifications(id) ON DELETE CASCADE,
+    account_id      TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    device_id       TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    status          TEXT NOT NULL,
+    created_at      REAL NOT NULL,
+    delivered_at    REAL,
+    PRIMARY KEY (notification_id, device_id)
+);
+CREATE INDEX IF NOT EXISTS ix_secdeliv_device ON security_deliveries (account_id, device_id, status);
+
+-- Which alerts an account receives. Both default to on, as before.
+CREATE TABLE IF NOT EXISTS security_settings (
+    account_id      TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    login_alerts    INTEGER NOT NULL DEFAULT 1,
+    security_alerts INTEGER NOT NULL DEFAULT 1,
+    updated_at      REAL NOT NULL
+);
+
+-- Android push tokens (FCM). A token belongs to one device, and is removed with the device or on sign-out.
+CREATE TABLE IF NOT EXISTS push_tokens (
+    token       TEXT PRIMARY KEY,
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    device_id   TEXT REFERENCES devices(id) ON DELETE CASCADE,
+    platform    TEXT NOT NULL,
+    provider    TEXT NOT NULL DEFAULT 'fcm',
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_push_tokens_account ON push_tokens (account_id, device_id);
+
+-- Personal memory: what was opened on which device and whether it worked. Read only for counts and decay.
+CREATE TABLE IF NOT EXISTS usage_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    device_ref  TEXT,
+    platform    TEXT,
+    kind        TEXT NOT NULL,
+    target      TEXT NOT NULL,
+    category    TEXT,
+    ok          INTEGER NOT NULL,
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_usage_account ON usage_events (account_id, created_at);
+
+-- Preferences the user set themselves. Learned values are not stored here.
+CREATE TABLE IF NOT EXISTS preferences (
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    updated_at  REAL NOT NULL,
+    PRIMARY KEY (account_id, key)
+);
+
+-- A finished multi-step task, with how each step went. A run where every step worked becomes a routine.
+CREATE TABLE IF NOT EXISTS task_runs (
+    id          TEXT PRIMARY KEY,
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    device_ref  TEXT,
+    device_name TEXT,
+    goal        TEXT NOT NULL,
+    steps_json  TEXT NOT NULL,
+    ok          INTEGER NOT NULL,
+    created_at  REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_task_runs_account ON task_runs (account_id, created_at);
+
+-- The installed app names a computer reported, one row per computer.
+CREATE TABLE IF NOT EXISTS device_apps (
+    account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    device_ref  TEXT NOT NULL,
+    device_name TEXT,
+    platform    TEXT,
+    apps_json   TEXT NOT NULL,
+    updated_at  REAL NOT NULL,
+    PRIMARY KEY (account_id, device_ref)
+);
+
+-- One row per sign-in. The session that the sign-in created points here (sessions.login_event_id).
+CREATE TABLE IF NOT EXISTS login_events (
+    id            TEXT PRIMARY KEY,
+    account_id    TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    method        TEXT NOT NULL,
+    platform      TEXT NOT NULL DEFAULT 'unknown',
+    device_name   TEXT,
+    model         TEXT,
+    os_name       TEXT,
+    os_version    TEXT,
+    app_version   TEXT,
+    ip            TEXT,
+    user_agent    TEXT,
+    is_online     INTEGER NOT NULL DEFAULT 1,
+    last_seen_at  REAL NOT NULL,
+    offline_at    REAL,
+    ended_at      REAL,
+    created_at    REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_login_events_account ON login_events (account_id, created_at);
+
+-- What happened on each device: sign-ins, sign-outs, presence changes and security acknowledgements.
+CREATE TABLE IF NOT EXISTS device_activity_logs (
+    id              TEXT PRIMARY KEY,
+    account_id      TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    login_event_id  TEXT REFERENCES login_events(id) ON DELETE SET NULL,
+    event_type      TEXT NOT NULL,
+    description     TEXT NOT NULL,
+    device_name     TEXT,
+    device_type     TEXT NOT NULL DEFAULT 'unknown',
+    platform        TEXT NOT NULL DEFAULT 'unknown',
+    os_name         TEXT,
+    os_version      TEXT,
+    ip              TEXT,
+    created_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_activity_account_time ON device_activity_logs (account_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_activity_login_event ON device_activity_logs (login_event_id);
+
+-- A file operation a phone (or another computer) asked a computer for, until its answer comes back.
+CREATE TABLE IF NOT EXISTS remote_file_requests (
+    id                      TEXT PRIMARY KEY,
+    account_id              TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    target_device_id        TEXT NOT NULL,
+    requester_device_id     TEXT,
+    requester_login_event_id TEXT,
+    op                      TEXT NOT NULL,
+    payload_json            TEXT NOT NULL,
+    status                  TEXT NOT NULL,
+    result_json             TEXT,
+    error                   TEXT,
+    created_at              REAL NOT NULL,
+    updated_at              REAL NOT NULL,
+    completed_at            REAL
+);
+CREATE INDEX IF NOT EXISTS ix_file_requests_target ON remote_file_requests (account_id, target_device_id, status, created_at);
 """
 
 # Columns and indexes added after the first release. A new database gets them from SCHEMA above; these bring
 # an existing database up to date. They run at every start, so they must be safe to repeat.
-ADDED_COLUMNS = (("sessions", "device_id", "TEXT"),)
-ADDED_INDEXES = ("CREATE INDEX IF NOT EXISTS ix_sessions_device ON sessions (device_id)",)
+ADDED_COLUMNS = (("sessions", "device_id", "TEXT"), ("sessions", "login_event_id", "TEXT"))
+ADDED_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS ix_sessions_device ON sessions (device_id)",
+    "CREATE INDEX IF NOT EXISTS ix_sessions_login_event ON sessions (login_event_id)",
+)
 
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 

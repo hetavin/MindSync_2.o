@@ -40,6 +40,31 @@ class Settings:
     policy_path: Path = BACKEND_DIR / "app" / "policy_rules.json"
     app_latest: dict[str, str] = field(default_factory=dict)    # newest released version per platform
     app_download: dict[str, str] = field(default_factory=dict)  # where to download it, per platform
+    # Google (Cloud Console > APIs & Services > Credentials). One Web application OAuth client serves
+    # both sign-in and the Workspace connection. Unset means the Google routes answer 503.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    google_redirect_uri: str = "http://localhost:8000/v1/auth/google/callback"  # sign-in callback Google redirects to
+    google_integrations_redirect_uri: str | None = None  # Workspace connect callback; derived from the above when empty
+    # Key material for encrypting stored Google tokens (any string of 32+ characters). Unset means the Workspace
+    # connect is refused, because a token must never be stored in clear text.
+    encryption_key: str | None = None
+    # Firebase Cloud Messaging (HTTP v1) for push notifications. Unset means pushes are skipped, not failed.
+    fcm_project_id: str | None = None
+    fcm_service_account_json: str | None = None   # the service account JSON itself
+    fcm_service_account_file: str | None = None   # or a path to that JSON file
+
+    @property
+    def google_enabled(self) -> bool:
+        return bool(self.google_client_id)
+
+    @property
+    def google_workspace_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret and self.encryption_key)
+
+    @property
+    def fcm_enabled(self) -> bool:
+        return bool(self.fcm_project_id and (self.fcm_service_account_json or self.fcm_service_account_file))
 
     @property
     def workspaces_dir(self) -> Path:
@@ -87,6 +112,14 @@ def load_settings(data_dir: str | os.PathLike | None = None) -> Settings:
         brevo_api_key=os.environ.get("BREVO_API_KEY") or None,
         email_from=os.environ.get("EMAIL_FROM") or None,
         database_url=os.environ.get("DATABASE_URL") or None,
+        google_client_id=os.environ.get("GOOGLE_CLIENT_ID") or None,
+        google_client_secret=os.environ.get("GOOGLE_CLIENT_SECRET") or None,
+        google_redirect_uri=os.environ.get("GOOGLE_REDIRECT_URI") or "http://localhost:8000/v1/auth/google/callback",
+        google_integrations_redirect_uri=os.environ.get("GOOGLE_INTEGRATIONS_REDIRECT_URI") or None,
+        encryption_key=os.environ.get("MINDSYNC_ENCRYPTION_KEY") or None,
+        fcm_project_id=os.environ.get("FCM_PROJECT_ID") or None,
+        fcm_service_account_json=os.environ.get("FCM_SERVICE_ACCOUNT_JSON") or None,
+        fcm_service_account_file=os.environ.get("FCM_SERVICE_ACCOUNT_FILE") or None,
         app_latest={p: v for p in APP_PLATFORMS if (v := os.environ.get(f"MINDSYNC_APP_LATEST_{p.upper()}"))},
         app_download={p: v for p in APP_PLATFORMS if (v := os.environ.get(f"MINDSYNC_APP_URL_{p.upper()}"))},
     )

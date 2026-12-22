@@ -30,10 +30,54 @@ def _step(row: Any) -> dict:
     return data
 
 
+def _security_row(row: Any) -> dict:
+    data = dict(row)
+    data["details"] = json.loads(data.pop("details_json") or "{}")
+    return data
+
+
+def _security_filter(account_id: str, event_type: str | None, unread_only: bool) -> tuple[str, list]:
+    clauses, params = ["account_id = ?"], [account_id]
+    if event_type and event_type != "all":
+        clauses.append("event_type = ?")
+        params.append(event_type)
+    if unread_only:
+        clauses.append("read_at IS NULL")
+    return " AND ".join(clauses), params
+
+
 def _event(row: Any) -> dict:
     data = dict(row)
     data["data"] = json.loads(data.pop("data_json"))
     return data
+
+
+def _login_event(row: Any) -> dict | None:
+    if row is None:
+        return None
+    data = dict(row)
+    data["is_online"] = bool(data["is_online"])
+    return data
+
+
+# Log tables pruned by Store.purge_logs. The statements run in order; the row count of the one at the given index
+# is reported (the first ones only remove rows that depend on it).
+_PURGE: dict[str, tuple[tuple[str, ...], int]] = {
+    "login_failures": (("DELETE FROM login_failures WHERE ts < ?",), 0),
+    "sessions": (("DELETE FROM sessions WHERE expires_at < ?",), 0),
+    "email_codes": (("DELETE FROM email_codes WHERE expires_at < ?",), 0),
+    "pending_signups": (("DELETE FROM pending_signups WHERE expires_at < ?",), 0),
+    "google_logins": (("DELETE FROM google_logins WHERE created_at < ?",), 0),
+    "google_connects": (("DELETE FROM google_connects WHERE created_at < ?",), 0),
+    "device_activity_logs": (("DELETE FROM device_activity_logs WHERE created_at < ?",), 0),
+    "security_notifications": (
+        ("DELETE FROM security_deliveries WHERE notification_id IN"
+         " (SELECT id FROM security_notifications WHERE created_at < ?)",
+         "DELETE FROM security_notifications WHERE created_at < ?"), 1),
+    "usage_events": (("DELETE FROM usage_events WHERE created_at < ?",), 0),
+    "task_runs": (("DELETE FROM task_runs WHERE created_at < ?",), 0),
+    "remote_file_requests": (("DELETE FROM remote_file_requests WHERE created_at < ?",), 0),
+}
 
 
 class Store:
@@ -93,11 +137,12 @@ class Store:
 
     # ---- sessions and sign-in throttling ----------------------------------
 
-    def create_session(self, token_hash: str, account_id: str, expires_at: float, now: float) -> None:
+    def create_session(self, token_hash: str, account_id: str, expires_at: float, now: float,
+                       login_event_id: str | None = None) -> None:
         with self.tx() as c:
             c.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
-            c.execute("INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                      (token_hash, account_id, now, expires_at))
+            c.execute("INSERT INTO sessions (token_hash, account_id, created_at, expires_at, login_event_id)"
+                      " VALUES (?, ?, ?, ?, ?)", (token_hash, account_id, now, expires_at, login_event_id))
 
     def bind_session_device(self, token_hash: str, device_id: str) -> None:
         """Links a login to the device that registered with it, so removing that device ends the login."""
@@ -444,3 +489,536 @@ class Store:
             row = c.execute("SELECT COUNT(*) AS n FROM devices WHERE account_id = ? AND status = 'active'",
                             (account_id,)).fetchone()
         return int(row["n"])
+
+    # ---- Google sign-in ---------------------------------------------------------
+
+    def google_identity(self, google_sub: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM google_identities WHERE google_sub = ?", (google_sub,)).fetchone()
+        return dict(row) if row else None
+
+    def google_identity_for_account(self, account_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM google_identities WHERE account_id = ?", (account_id,)).fetchone()
+        return dict(row) if row else None
+
+    def link_google_identity(self, google_sub: str, account_id: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO google_identities (google_sub, account_id, created_at) VALUES (?, ?, ?)"
+                      " ON CONFLICT DO NOTHING", (google_sub, account_id, now))
+
+    def put_google_login(self, row_id: str, login_id_hash: str, state: str, code_verifier: str, now: float) -> bool:
+        """Starts a sign-in. False when the client id was used before."""
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO google_logins (id, login_id_hash, state, code_verifier, created_at)"
+                            " VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                            (row_id, login_id_hash, state, code_verifier, now))
+            return cur.rowcount == 1
+
+    def google_login_by_state(self, state: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM google_logins WHERE state = ?", (state,)).fetchone()
+        return dict(row) if row else None
+
+    def google_login_by_hash(self, login_id_hash: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM google_logins WHERE login_id_hash = ?", (login_id_hash,)).fetchone()
+        return dict(row) if row else None
+
+    def finish_google_login(self, row_id: str, *, account_id: str | None, error: str | None, now: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE google_logins SET account_id = ?, error = ?, completed_at = ? WHERE id = ?",
+                      (account_id, error, now, row_id))
+
+    def consume_google_login(self, row_id: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE google_logins SET consumed_at = ? WHERE id = ?", (now, row_id))
+
+    # ---- Google Workspace connection ----------------------------------------------
+
+    def put_google_connect(self, row_id: str, account_id: str, connect_id_hash: str, state: str,
+                           code_verifier: str, now: float) -> bool:
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO google_connects (id, account_id, connect_id_hash, state, code_verifier, created_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                            (row_id, account_id, connect_id_hash, state, code_verifier, now))
+            return cur.rowcount == 1
+
+    def google_connect_by_state(self, state: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM google_connects WHERE state = ?", (state,)).fetchone()
+        return dict(row) if row else None
+
+    def google_connect(self, account_id: str, connect_id_hash: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM google_connects WHERE connect_id_hash = ? AND account_id = ?",
+                            (connect_id_hash, account_id)).fetchone()
+        return dict(row) if row else None
+
+    def finish_google_connect(self, row_id: str, *, error: str | None, now: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE google_connects SET error = ?, completed_at = ? WHERE id = ?", (error, now, row_id))
+
+    def consume_google_connect(self, row_id: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE google_connects SET consumed_at = ? WHERE id = ?", (now, row_id))
+
+    def google_integration(self, account_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM google_integrations WHERE account_id = ?", (account_id,)).fetchone()
+        return dict(row) if row else None
+
+    def save_google_integration(self, account_id: str, values: dict) -> None:
+        """Writes the whole connection row (insert or replace). Callers merge the old values first."""
+        cols = ("google_email", "scopes", "access_token_enc", "refresh_token_enc", "token_expires_at",
+                "connected_at", "updated_at")
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO google_integrations (account_id, google_email, scopes, access_token_enc, refresh_token_enc,"
+                " token_expires_at, connected_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (account_id) DO UPDATE SET "
+                + ", ".join(f"{col} = excluded.{col}" for col in cols),
+                (account_id, *(values.get(col) for col in cols)),
+            )
+
+    def delete_google_integration(self, account_id: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM google_integrations WHERE account_id = ?", (account_id,))
+
+    # ---- security notifications ------------------------------------------------------
+
+    def add_security_notification(self, row: dict, device_ids: list[str]) -> None:
+        """Stores a notification and one pending delivery for each recipient device."""
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO security_notifications (id, account_id, event_type, severity, title, message,"
+                " source_device_id, device_name, device_type, platform, ip, location, details_json, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["id"], row["account_id"], row["event_type"], row["severity"], row["title"], row["message"],
+                 row.get("source_device_id"), row.get("device_name"), row.get("device_type"), row.get("platform"),
+                 row.get("ip"), row.get("location"), _dump(row.get("details", {})), row["created_at"]),
+            )
+            for device_id in device_ids:
+                c.execute(
+                    "INSERT INTO security_deliveries (notification_id, account_id, device_id, status, created_at)"
+                    " VALUES (?, ?, ?, 'pending', ?) ON CONFLICT DO NOTHING",
+                    (row["id"], row["account_id"], device_id, row["created_at"]),
+                )
+
+    def security_notification(self, account_id: str, notification_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM security_notifications WHERE id = ? AND account_id = ?",
+                            (notification_id, account_id)).fetchone()
+        return _security_row(row) if row else None
+
+    def security_notifications(self, account_id: str, *, event_type: str | None, unread_only: bool,
+                               limit: int, offset: int) -> list[dict]:
+        where, params = _security_filter(account_id, event_type, unread_only)
+        with self.tx() as c:
+            rows = c.execute(f"SELECT * FROM security_notifications WHERE {where}"
+                             " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (*params, limit, offset)).fetchall()
+        return [_security_row(r) for r in rows]
+
+    def count_security_notifications(self, account_id: str, *, event_type: str | None, unread_only: bool) -> int:
+        where, params = _security_filter(account_id, event_type, unread_only)
+        with self.tx() as c:
+            row = c.execute(f"SELECT COUNT(*) AS n FROM security_notifications WHERE {where}", params).fetchone()
+        return int(row["n"])
+
+    def mark_security_read(self, account_id: str, notification_id: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE security_notifications SET read_at = COALESCE(read_at, ?) WHERE id = ? AND account_id = ?",
+                      (now, notification_id, account_id))
+
+    def mark_all_security_read(self, account_id: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE security_notifications SET read_at = ? WHERE account_id = ? AND read_at IS NULL",
+                      (now, account_id))
+
+    def acknowledge_security(self, account_id: str, notification_id: str, device_id: str | None, now: float) -> bool:
+        """Marks the alert acknowledged ('That was me'). Returns True only the first time."""
+        with self.tx() as c:
+            cur = c.execute(
+                "UPDATE security_notifications SET acknowledged_at = ?, acknowledged_by_device_id = ?"
+                " WHERE id = ? AND account_id = ? AND acknowledged_at IS NULL",
+                (now, device_id, notification_id, account_id))
+            return cur.rowcount == 1
+
+    def mark_deliveries_delivered(self, account_id: str, device_id: str, now: float,
+                                  notification_id: str | None = None) -> None:
+        with self.tx() as c:
+            if notification_id is None:
+                c.execute("UPDATE security_deliveries SET status = 'delivered', delivered_at = ?"
+                          " WHERE account_id = ? AND device_id = ? AND status = 'pending'",
+                          (now, account_id, device_id))
+            else:
+                c.execute("UPDATE security_deliveries SET status = 'delivered', delivered_at = ?"
+                          " WHERE account_id = ? AND device_id = ? AND notification_id = ? AND status = 'pending'",
+                          (now, account_id, device_id, notification_id))
+
+    def delivery_status(self, account_id: str, notification_id: str, device_id: str) -> str | None:
+        with self.tx() as c:
+            row = c.execute("SELECT status FROM security_deliveries WHERE notification_id = ? AND account_id = ?"
+                            " AND device_id = ?", (notification_id, account_id, device_id)).fetchone()
+        return row["status"] if row else None
+
+    def pending_deliveries(self, account_id: str, device_id: str, limit: int = 50) -> list[dict]:
+        """Notifications queued for this device that it has not collected yet, oldest first."""
+        with self.tx() as c:
+            rows = c.execute(
+                "SELECT n.* FROM security_deliveries d JOIN security_notifications n ON n.id = d.notification_id"
+                " WHERE d.account_id = ? AND d.device_id = ? AND d.status = 'pending'"
+                " ORDER BY n.created_at ASC LIMIT ?", (account_id, device_id, limit)).fetchall()
+        return [_security_row(r) for r in rows]
+
+    def recent_sign_in_ips(self, account_id: str, since: float) -> list[str | None]:
+        with self.tx() as c:
+            rows = c.execute("SELECT ip FROM security_notifications WHERE account_id = ? AND event_type = 'new_sign_in'"
+                             " AND created_at >= ?", (account_id, since)).fetchall()
+        return [r["ip"] for r in rows]
+
+    def security_settings(self, account_id: str) -> dict:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM security_settings WHERE account_id = ?", (account_id,)).fetchone()
+        if row is None:
+            return {"login_alerts": 1, "security_alerts": 1}
+        return {"login_alerts": row["login_alerts"], "security_alerts": row["security_alerts"]}
+
+    def save_security_settings(self, account_id: str, login_alerts: bool, security_alerts: bool, now: float) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO security_settings (account_id, login_alerts, security_alerts, updated_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (account_id) DO UPDATE SET login_alerts = excluded.login_alerts,"
+                " security_alerts = excluded.security_alerts, updated_at = excluded.updated_at",
+                (account_id, int(login_alerts), int(security_alerts), now),
+            )
+
+    # ---- push tokens ---------------------------------------------------------------------
+
+    def put_push_token(self, token: str, account_id: str, device_id: str, platform: str, provider: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO push_tokens (token, account_id, device_id, platform, provider, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (token) DO UPDATE SET account_id = excluded.account_id,"
+                " device_id = excluded.device_id, platform = excluded.platform, provider = excluded.provider,"
+                " updated_at = excluded.updated_at",
+                (token, account_id, device_id, platform, provider, now, now),
+            )
+
+    def push_tokens(self, account_id: str, platform: str = "android") -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM push_tokens WHERE account_id = ? AND platform = ?",
+                             (account_id, platform)).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_push_token(self, account_id: str, token: str | None = None, device_id: str | None = None) -> None:
+        """Removes one token (by value) or every token of a device. Scoped to the account."""
+        with self.tx() as c:
+            if token is not None:
+                c.execute("DELETE FROM push_tokens WHERE account_id = ? AND token = ?", (account_id, token))
+            elif device_id is not None:
+                c.execute("DELETE FROM push_tokens WHERE account_id = ? AND device_id = ?", (account_id, device_id))
+
+    def forget_push_token(self, token: str) -> None:
+        """Removes a token that FCM reported as no longer registered. Used by the sender, not by a request."""
+        with self.tx() as c:
+            c.execute("DELETE FROM push_tokens WHERE token = ?", (token,))
+
+    # ---- personal memory: usage, preferences, task runs, installed apps ------------------
+
+    def add_usage(self, row: dict) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO usage_events (account_id, device_ref, platform, kind, target, category, ok, created_at)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (row["account_id"], row.get("device_ref"), row.get("platform"), row["kind"], row["target"],
+                       row.get("category"), int(bool(row["ok"])), row["created_at"]))
+
+    def usage_since(self, account_id: str, since: float) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM usage_events WHERE account_id = ? AND created_at >= ? ORDER BY created_at",
+                             (account_id, since)).fetchall()
+        return [{**dict(r), "ok": bool(r["ok"])} for r in rows]
+
+    def delete_usage(self, account_id: str, kind: str | None = None, target: str | None = None) -> None:
+        """Forgets usage: all of it, or one app or website when kind and target are given."""
+        with self.tx() as c:
+            if kind is None:
+                c.execute("DELETE FROM usage_events WHERE account_id = ?", (account_id,))
+            else:
+                c.execute("DELETE FROM usage_events WHERE account_id = ? AND kind = ? AND target = ?",
+                          (account_id, kind, target))
+
+    def set_preference(self, account_id: str, key: str, value: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO preferences (account_id, key, value, updated_at) VALUES (?, ?, ?, ?)"
+                      " ON CONFLICT (account_id, key) DO UPDATE SET value = excluded.value,"
+                      " updated_at = excluded.updated_at", (account_id, key, value, now))
+
+    def preferences(self, account_id: str) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM preferences WHERE account_id = ? ORDER BY key", (account_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_preference(self, account_id: str, key: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM preferences WHERE account_id = ? AND key = ?", (account_id, key))
+
+    def add_task_run(self, row: dict) -> str:
+        with self.tx() as c:
+            c.execute("INSERT INTO task_runs (id, account_id, device_ref, device_name, goal, steps_json, ok, created_at)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (row["id"], row["account_id"], row.get("device_ref"), row.get("device_name"), row["goal"],
+                       row["steps_json"], int(bool(row["ok"])), row["created_at"]))
+        return row["id"]
+
+    def task_runs(self, account_id: str, *, ok: bool | None = None, since: float | None = None,
+                  limit: int = 200) -> list[dict]:
+        """Newest first. Filters are optional: only runs that worked (ok=True), or only the ones that did not."""
+        clauses, params = ["account_id = ?"], [account_id]
+        if ok is not None:
+            clauses.append("ok = ?")
+            params.append(int(ok))
+        if since is not None:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        with self.tx() as c:
+            rows = c.execute(f"SELECT * FROM task_runs WHERE {' AND '.join(clauses)}"
+                             " ORDER BY created_at DESC LIMIT ?", (*params, limit)).fetchall()
+        return [{**dict(r), "ok": bool(r["ok"])} for r in rows]
+
+    def delete_task_runs(self, account_id: str, *, ok: bool | None = None, goal: str | None = None) -> None:
+        clauses, params = ["account_id = ?"], [account_id]
+        if ok is not None:
+            clauses.append("ok = ?")
+            params.append(int(ok))
+        if goal is not None:
+            clauses.append("LOWER(TRIM(goal)) = ?")
+            params.append(goal.strip().lower())
+        with self.tx() as c:
+            c.execute(f"DELETE FROM task_runs WHERE {' AND '.join(clauses)}", params)
+
+    def save_device_apps(self, account_id: str, device_ref: str, *, device_name: str | None, platform: str | None,
+                         apps_json: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO device_apps (account_id, device_ref, device_name, platform, apps_json, updated_at)"
+                      " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (account_id, device_ref) DO UPDATE SET"
+                      " device_name = excluded.device_name, platform = excluded.platform,"
+                      " apps_json = excluded.apps_json, updated_at = excluded.updated_at",
+                      (account_id, device_ref, device_name, platform, apps_json, now))
+
+    def device_apps(self, account_id: str) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM device_apps WHERE account_id = ? ORDER BY device_name", (account_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---- sign-ins, live sessions and device activity ----------------------
+
+    LOGIN_EVENT_FIELDS = ("platform", "device_name", "model", "os_name", "os_version", "app_version", "ip",
+                          "is_online", "last_seen_at", "offline_at", "ended_at")
+
+    def create_login_event(self, row: dict) -> None:
+        cols = ("id", "account_id", "method", "platform", "device_name", "model", "os_name", "os_version",
+                "app_version", "ip", "user_agent", "is_online", "last_seen_at", "offline_at", "ended_at", "created_at")
+        values = [int(row[c]) if c == "is_online" else row.get(c) for c in cols]
+        with self.tx() as c:
+            c.execute(f"INSERT INTO login_events ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", values)
+
+    def login_event(self, account_id: str, event_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM login_events WHERE id = ? AND account_id = ?", (event_id, account_id)).fetchone()
+        return _login_event(row)
+
+    def login_events_recent(self, account_id: str, limit: int = 20) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM login_events WHERE account_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                             (account_id, limit)).fetchall()
+        return [_login_event(r) for r in rows]
+
+    def online_login_events(self, account_id: str) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT * FROM login_events WHERE account_id = ? AND is_online = 1", (account_id,)).fetchall()
+        return [_login_event(r) for r in rows]
+
+    def update_login_event(self, account_id: str, event_id: str, **fields: Any) -> None:
+        assignments, values = [], []
+        for name, value in fields.items():
+            if name not in self.LOGIN_EVENT_FIELDS:
+                raise ValueError(f"cannot update {name}")
+            assignments.append(f"{name} = ?")
+            values.append(int(value) if name == "is_online" else value)
+        if not assignments:
+            return
+        with self.tx() as c:
+            c.execute(f"UPDATE login_events SET {', '.join(assignments)} WHERE id = ? AND account_id = ?",
+                      (*values, event_id, account_id))
+
+    def mark_login_offline(self, account_id: str, event_id: str, offline_at: float) -> bool:
+        """Turns a sign-in offline only if it is still online, so two checks never log the same change twice."""
+        with self.tx() as c:
+            cur = c.execute("UPDATE login_events SET is_online = 0, offline_at = ? WHERE id = ? AND account_id = ?"
+                            " AND is_online = 1", (offline_at, event_id, account_id))
+            return cur.rowcount == 1
+
+    def live_sessions(self, account_id: str, now: float) -> list[dict]:
+        with self.tx() as c:
+            rows = c.execute("SELECT token_hash, login_event_id, device_id, created_at FROM sessions"
+                             " WHERE account_id = ? AND expires_at > ? ORDER BY created_at DESC, token_hash",
+                             (account_id, now)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_session_login_event(self, token_hash: str, login_event_id: str) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE sessions SET login_event_id = ? WHERE token_hash = ? AND login_event_id IS NULL",
+                      (login_event_id, token_hash))
+
+    def end_login_session(self, account_id: str, login_event_id: str) -> list[str]:
+        """Ends the sessions of one sign-in. Returns the device ids they were registered with (None when not)."""
+        with self.tx() as c:
+            rows = c.execute("SELECT device_id FROM sessions WHERE account_id = ? AND login_event_id = ?",
+                             (account_id, login_event_id)).fetchall()
+            c.execute("DELETE FROM sessions WHERE account_id = ? AND login_event_id = ?", (account_id, login_event_id))
+        return [r["device_id"] for r in rows]
+
+    def end_sessions(self, account_id: str, keep_token_hash: str | None = None) -> list[dict]:
+        """Ends every session of the account, except the one given. Returns the sign-in and device of each one ended."""
+        clause, params = "account_id = ?", [account_id]
+        if keep_token_hash is not None:
+            clause += " AND token_hash <> ?"
+            params.append(keep_token_hash)
+        with self.tx() as c:
+            rows = c.execute(f"SELECT login_event_id, device_id FROM sessions WHERE {clause}", params).fetchall()
+            c.execute(f"DELETE FROM sessions WHERE {clause}", params)
+        return [dict(r) for r in rows]
+
+    def login_ids_for_device(self, account_id: str, device_id: str) -> list[str]:
+        with self.tx() as c:
+            rows = c.execute("SELECT login_event_id FROM sessions WHERE account_id = ? AND device_id = ?"
+                             " AND login_event_id IS NOT NULL", (account_id, device_id)).fetchall()
+        return [r["login_event_id"] for r in rows]
+
+    def add_activity(self, row: dict) -> None:
+        cols = ("id", "account_id", "login_event_id", "event_type", "description", "device_name", "device_type",
+                "platform", "os_name", "os_version", "ip", "created_at")
+        with self.tx() as c:
+            c.execute(f"INSERT INTO device_activity_logs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                      [row.get(k) for k in cols])
+
+    def latest_activity(self, account_id: str, login_event_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM device_activity_logs WHERE account_id = ? AND login_event_id = ?"
+                            " ORDER BY created_at DESC, id DESC LIMIT 1", (account_id, login_event_id)).fetchone()
+        return dict(row) if row else None
+
+    def activity_row(self, account_id: str, row_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM device_activity_logs WHERE id = ? AND account_id = ?",
+                            (row_id, account_id)).fetchone()
+        return dict(row) if row else None
+
+    def activity_logs(self, account_id: str, *, types: list[str] | None = None, since: float | None = None,
+                      until: float | None = None, login_event_ids: list[str] | None = None, query: str | None = None,
+                      before: dict | None = None, limit: int = 25, offset: int = 0) -> tuple[list[dict], int]:
+        """Newest first. Returns (page, total matching). `before` is an earlier row: the page continues after it."""
+        clauses, params = ["account_id = ?"], [account_id]
+        if types:
+            clauses.append(f"event_type IN ({', '.join('?' * len(types))})")
+            params.extend(types)
+        if since is not None:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if until is not None:
+            clauses.append("created_at <= ?")
+            params.append(until)
+        if login_event_ids:
+            clauses.append(f"login_event_id IN ({', '.join('?' * len(login_event_ids))})")
+            params.extend(login_event_ids)
+        if query:
+            # The search text is literal: % and _ are escaped so they do not act as wildcards.
+            escaped = query.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
+            clauses.append("(LOWER(COALESCE(device_name, '')) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\'"
+                           " OR LOWER(event_type) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(os_name, '')) LIKE ? ESCAPE '\\')")
+            params.extend([like, like, like, like])
+        where = " AND ".join(clauses)
+        with self.tx() as c:
+            total = int(c.execute(f"SELECT COUNT(*) AS n FROM device_activity_logs WHERE {where}", params).fetchone()["n"])
+            page_where, page_params = where, list(params)
+            if before is not None:
+                page_where += " AND (created_at < ? OR (created_at = ? AND id < ?))"
+                page_params.extend([before["created_at"], before["created_at"], before["id"]])
+                offset = 0
+            rows = c.execute(f"SELECT * FROM device_activity_logs WHERE {page_where}"
+                             " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                             [*page_params, limit, offset]).fetchall()
+        return [dict(r) for r in rows], total
+
+    def has_recent_activity(self, account_id: str, login_event_id: str, event_type: str, description: str,
+                            since: float) -> bool:
+        with self.tx() as c:
+            row = c.execute("SELECT id FROM device_activity_logs WHERE account_id = ? AND login_event_id = ?"
+                            " AND event_type = ? AND description = ? AND created_at >= ? LIMIT 1",
+                            (account_id, login_event_id, event_type, description, since)).fetchone()
+        return row is not None
+
+    # ---- remote file requests -------------------------------------------------
+
+    def create_file_request(self, row: dict) -> None:
+        cols = ("id", "account_id", "target_device_id", "requester_device_id", "requester_login_event_id", "op",
+                "payload_json", "status", "result_json", "error", "created_at", "updated_at", "completed_at")
+        with self.tx() as c:
+            c.execute(f"INSERT INTO remote_file_requests ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                      [row.get(k) for k in cols])
+
+    def file_request(self, account_id: str, request_id: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM remote_file_requests WHERE id = ? AND account_id = ?",
+                            (request_id, account_id)).fetchone()
+        return dict(row) if row else None
+
+    def file_requests_for_target(self, account_id: str, device_id: str, *, created_after: float,
+                                 stale_before: float, limit: int) -> list[dict]:
+        """Requests a computer has not claimed yet, or claimed but has not answered for a while."""
+        with self.tx() as c:
+            rows = c.execute(
+                "SELECT * FROM remote_file_requests WHERE account_id = ? AND target_device_id = ? AND created_at >= ?"
+                " AND completed_at IS NULL AND (status = 'pending' OR (status = 'processing' AND updated_at < ?))"
+                " ORDER BY created_at ASC LIMIT ?",
+                (account_id, device_id, created_after, stale_before, limit)).fetchall()
+        return [dict(r) for r in rows]
+
+    def claim_file_request(self, account_id: str, request_id: str, now: float, *, stale_before: float) -> bool:
+        with self.tx() as c:
+            cur = c.execute("UPDATE remote_file_requests SET status = 'processing', updated_at = ?"
+                            " WHERE id = ? AND account_id = ? AND completed_at IS NULL"
+                            " AND (status = 'pending' OR (status = 'processing' AND updated_at < ?))",
+                            (now, request_id, account_id, stale_before))
+            return cur.rowcount == 1
+
+    def set_file_request_status(self, account_id: str, request_id: str, status: str, now: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE remote_file_requests SET status = ?, updated_at = ? WHERE id = ? AND account_id = ?",
+                      (status, now, request_id, account_id))
+
+    def finish_file_request(self, account_id: str, request_id: str, status: str, result_json: str | None,
+                            error: str | None, now: float) -> bool:
+        """Records the answer once. False when the request was already answered (so it is not applied twice)."""
+        with self.tx() as c:
+            cur = c.execute("UPDATE remote_file_requests SET status = ?, result_json = ?, error = ?, updated_at = ?,"
+                            " completed_at = ? WHERE id = ? AND account_id = ? AND completed_at IS NULL",
+                            (status, result_json, error, now, now, request_id, account_id))
+            return cur.rowcount == 1
+
+    def purge_logs(self, cutoffs: dict[str, float]) -> dict[str, int]:
+        """Deletes rows older than each cutoff (epoch seconds, keyed by table name). Returns the counts that were removed."""
+        removed: dict[str, int] = {}
+        with self.tx() as c:
+            for name, (statements, count_last) in _PURGE.items():
+                if name not in cutoffs:
+                    continue
+                count = 0
+                for index, sql in enumerate(statements):
+                    cur = c.execute(sql, (cutoffs[name],))
+                    if index == count_last:
+                        count = cur.rowcount or 0
+                removed[name] = count
+        return {k: v for k, v in removed.items() if v}

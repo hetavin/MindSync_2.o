@@ -77,6 +77,18 @@ class Relay:
         finally:
             self._waiting.pop(request_id, None)
 
+    async def send(self, device_id: str, message: dict) -> bool:
+        """Sends [message] to one device's open connection. False when the device is offline."""
+        entry = self._sockets.get(device_id)
+        if entry is None:
+            return False
+        try:
+            await entry[1].send_json(message)
+            return True
+        except (RuntimeError, OSError):
+            self.detach(device_id, entry[1])
+            return False
+
     async def push(self, account_id: str, message: dict) -> None:
         """Sends [message] to every open connection of the account. A connection that fails is dropped."""
         targets = [(dev, sock) for dev, (acc, sock) in list(self._sockets.items()) if acc == account_id]
