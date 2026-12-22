@@ -109,8 +109,9 @@ class AuthTests(ApiTestCase):
         self.assertEqual(len(res.json()["recovery_codes"]), 8)
         headers = {"Authorization": f"Bearer {res.json()['token']}"}
         self.assertEqual(self.client.get("/v1/me", headers=headers).status_code, 200)
-        # The code works once.
-        self.assertEqual(self.client.post("/v1/auth/signup/verify", json={**body, "code": code}).status_code, 401)
+        # The code works once. A repeat after success is told the account already exists.
+        again = self.client.post("/v1/auth/signup/verify", json={**body, "code": code})
+        self.assertEqual(again.status_code, 409)
 
     def test_verifying_needs_the_password_the_sign_up_started_with(self):
         self.sign_up("wp@example.com")
@@ -298,6 +299,7 @@ class ExpiredCodeTests(ApiTestCase):
         res = self.client.post("/v1/auth/signup/verify", json={
             "email": "jack@example.com", "password": PASSWORD, "code": self.mailer.code_for("jack@example.com")})
         self.assertEqual(res.status_code, 401)
+        self.assertIn("expired", res.json()["detail"])
 
 
 class MailFailureTests(ApiTestCase):
@@ -320,6 +322,70 @@ class MailFailureTests(ApiTestCase):
         for res in (self.client.post("/v1/auth/code/send", json=body), self.client.post("/v1/auth/signin", json=body)):
             self.assertEqual(res.status_code, 503)
             self.assertIn("could not be sent", res.json()["detail"])
+
+
+class SignUpRecoveryTests(ApiTestCase):
+    overrides = {"signin_max_failures": 50, "code_resend_s": 0.0}  # no resend cooldown in these tests
+
+    def test_a_burned_code_can_be_replaced_by_a_resend(self):
+        self.sign_up("lee@example.com")
+        body = {"email": "lee@example.com", "password": PASSWORD}
+        code = self.mailer.code_for("lee@example.com")
+        for _ in range(self.settings.code_max_attempts):
+            self.assertEqual(self.client.post("/v1/auth/signup/verify", json={**body, "code": wrong_code(code)}).status_code, 401)
+        burned = self.client.post("/v1/auth/signup/verify", json={**body, "code": code})
+        self.assertEqual(burned.status_code, 401)
+        self.assertIn("new code", burned.json()["detail"])
+        # The sign-up is still waiting, so a resend works and the new code completes it.
+        self.assertEqual(self.client.post("/v1/auth/signup/resend", json=body).status_code, 200)
+        new_code = self.mailer.code_for("lee@example.com")
+        self.assertNotEqual(new_code, code)
+        self.assertEqual(self.client.post("/v1/auth/signup/verify", json={**body, "code": new_code}).status_code, 201)
+
+    def test_a_resend_with_no_sign_up_says_to_start_again(self):
+        res = self.client.post("/v1/auth/signup/resend", json={"email": "none@example.com", "password": PASSWORD})
+        self.assertEqual(res.status_code, 404)
+        self.assertIn("Start again", res.json()["detail"])
+
+    def test_verify_with_no_sign_up_says_to_start_again(self):
+        res = self.client.post("/v1/auth/signup/verify", json={
+            "email": "none@example.com", "password": PASSWORD, "code": "123456"})
+        self.assertEqual(res.status_code, 404)
+
+    def test_a_retry_after_the_account_was_created_is_told_so(self):
+        # The first verify created the account, but its answer was lost. The app retries with the same details.
+        self.complete_sign_up("ruth@example.com")
+        retry = self.client.post("/v1/auth/signup/verify", json={
+            "email": "ruth@example.com", "password": PASSWORD, "code": "123456"})
+        self.assertEqual(retry.status_code, 409)
+        self.assertIn("already created", retry.json()["detail"])
+        # Without the right password the answer is the same as for an address that never signed up.
+        wrong = self.client.post("/v1/auth/signup/verify", json={
+            "email": "ruth@example.com", "password": "not the password", "code": "123456"})
+        self.assertEqual(wrong.status_code, 404)
+
+    def test_resend_after_the_account_was_created_says_to_start_again(self):
+        self.complete_sign_up("sol@example.com")
+        res = self.client.post("/v1/auth/signup/resend", json={"email": "sol@example.com", "password": PASSWORD})
+        self.assertEqual(res.status_code, 404)
+
+    def test_recovery_codes_can_be_regenerated_with_the_password(self):
+        codes = self.complete_sign_up("uma@example.com")["recovery_codes"]
+        headers = self.sign_in("uma@example.com")
+        self.assertEqual(self.client.post("/v1/auth/recovery-codes", json={"password": "not the password"},
+                                          headers=headers).status_code, 401)
+        res = self.client.post("/v1/auth/recovery-codes", json={"password": PASSWORD}, headers=headers)
+        self.assertEqual(res.status_code, 200, res.text)
+        new_codes = res.json()["recovery_codes"]
+        self.assertEqual(len(new_codes), 8)
+        self.assertNotEqual(set(new_codes), set(codes))
+        base = {"email": "uma@example.com", "password": PASSWORD}
+        self.assertEqual(self.client.post("/v1/auth/signin", json={**base, "code": codes[0]}).status_code, 401)
+        self.assertEqual(self.client.post("/v1/auth/signin", json={**base, "code": new_codes[0]}).status_code, 200)
+
+    def test_recovery_codes_need_a_session(self):
+        res = self.client.post("/v1/auth/recovery-codes", json={"password": PASSWORD})
+        self.assertEqual(res.status_code, 401)
 
 
 class RunTests(ApiTestCase):
