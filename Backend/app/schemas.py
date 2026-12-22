@@ -122,6 +122,10 @@ class UnderstandIn(_Strict):
     text: str = Field(min_length=1, max_length=500)
 
 
+class ChatIn(_Strict):
+    text: str = Field(min_length=1, max_length=500)
+
+
 class DeviceIn(_Strict):
     name: str = Field(min_length=1, max_length=60)
     platform: Literal["windows", "macos", "linux", "android", "ios"]

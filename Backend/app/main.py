@@ -21,13 +21,16 @@ from . import security_notifications as sn
 from .security_notifications import dispatch as dispatch_notification
 from .config import Settings, load_settings
 from .engine import runner
-from .engine.errors import Conflict, NotFound, PermanentError, PlanError, RateLimited
+from .engine.errors import Conflict, NotConfigured, NotFound, PermanentError, PlanError, RateLimited, TransientError
 from .engine.models import Plan
 from .engine.plan import plan_hash, plan_preview, validate_plan
 from .engine.policy import PolicyEngine
 from .engine.runner import RunEnv
-from .engine.tools import ToolRegistry
-from .engine.tools_builtin import default_registry
+from .engine.tools import ToolContext, ToolRegistry
+from .engine.tools_builtin import default_registry, web_search
+from . import chat
+from .nlu_model import ThinNluService
+from .schemas import ChatIn
 from .google_auth import GoogleAuthError
 from .mailer import EmailError, Mailer, build_mailer, code_email
 from .relay import NotOnline, Relay, RelayTimeout
@@ -152,8 +155,9 @@ def result_page(ok: bool, message: str) -> str:
 
 
 def create_app(settings: Settings | None = None, registry: ToolRegistry | None = None,
-               mailer: Mailer | None = None) -> FastAPI:
+               mailer: Mailer | None = None, nlu: ThinNluService | None = None) -> FastAPI:
     settings = settings or load_settings()
+    nlu = nlu or ThinNluService()
     store = Store(settings.db_path, database_url=settings.database_url, schema=settings.database_schema)
     policy = PolicyEngine.from_file(settings.policy_path)
     registry = registry or default_registry()
@@ -943,6 +947,40 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             "message": "No taught phrase matches, and the thin NLU model is not installed on this server. "
                        "Teach this phrase with POST /v1/teach.",
         }
+
+    @app.post("/v1/chat")
+    async def chat_turn(body: ChatIn, acc: Account = Depends(current_account)):
+        """One chat message. The NLU model reads it; the reply is a fixed template, a search result list,
+        or one desktop action that the app runs through its own policy gate."""
+        # The first call loads the model, which takes seconds; keep that off the event loop.
+        parse = await asyncio.to_thread(nlu.parse, body.text)
+        decision = chat.decide(body.text, parse)
+        reply: dict = {"kind": decision["kind"], "text": decision.get("text", "")}
+        plan = chat.plan_for(decision)  # the plan JSON the app shows and runs; null when nothing runs
+
+        if decision["kind"] == "search":
+            env = make_env(acc)
+            ctx = ToolContext(account_id=acc.id, workspace_root=settings.workspaces_dir / acc.id,
+                              search_key=settings.serpapi_key, search_budget=env.search_budget)
+            try:
+                found = await web_search(ctx, decision["query"], 5)
+            except NotConfigured:
+                reply = {"kind": "text", "text": "Web search is not set up on this server yet."}
+            except TransientError:
+                reply = {"kind": "text", "text": "The search service did not answer. Try again in a moment."}
+            except PermanentError as exc:
+                reply = {"kind": "text", "text": str(exc)}
+            else:
+                reply = {"kind": "results", "text": f"Here is what I found for \"{decision['query']}\".",
+                         "query": decision["query"], "results": found["results"]}
+
+        nlu_info = {
+            "available": parse is not None,
+            "intent": parse["intent"] if parse else None,
+            "actions": parse["actions"] if parse else [],
+            "confidence": parse["confidence"] if parse else None,
+        }
+        return {"nlu": nlu_info, "plan": plan, "reply": reply}
 
     # ---- devices ---------------------------------------------------------------------
 

@@ -120,6 +120,7 @@ Routes that need a session send `Authorization: Bearer <token>`.
 | GET | `/v1/overlay` | Taught phrases. |
 | DELETE | `/v1/overlay/{id}` | Forget a taught phrase. |
 | POST | `/v1/understand` | Match text against taught phrases. Returns a plan with `source: "overlay"`, or `no_match`. |
+| POST | `/v1/chat` | One chat message. The thin NLU model names the intent, then a fixed reply is returned: SerpAPI `results`, one desktop `action` (`app.open` or `system.lock`) for the app to run, or a fixed sentence (`text`, `ask`, `refused`, `help`, `local_time`). No text is generated. |
 | POST / GET | `/v1/devices` | Register or list devices. The first device is active; later ones wait for approval. |
 | DELETE | `/v1/devices/{id}` | Remove a device. Ends the sign-ins registered with it and closes its connection. |
 | POST | `/v1/devices/{id}/approve` | Approve a pending device from an active device of the same account. |
@@ -168,6 +169,18 @@ Errors: 401 no or bad session, 403 not allowed, 404 not found in this account, 4
 (for example a wrong approval hash or an approval that already ran), 422 invalid input
 (plan errors are listed in `detail.errors`), 429 throttled or daily limit reached.
 
+## Chat and the thin NLU model
+
+`POST /v1/chat` runs each message through `mindsync-thin-nlu`, a small trained classifier (a MiniLM encoder with heads). It runs offline on CPU and makes no network calls. It is not a language model and it does not write replies.
+
+The package is optional and is not in `requirements.txt`, so the Render deploy does not change. Install it locally with:
+
+```
+pip install "path/to/mindsync_thin_nlu-2.1.0-py3-none-any.whl[minilm]"
+```
+
+Without it, `/v1/chat` still answers `search ...` through SerpAPI and returns `nlu.available: false` for everything else. The first model call takes about 25 seconds while the weights load; later calls take well under a second. Only the intents in `app/chat.py` are acted on. Anything else is refused with a fixed sentence.
+
 ## Built-in tools
 
 | Tool | Effect | Notes |
@@ -176,7 +189,7 @@ Errors: 401 no or bad session, 403 not allowed, 404 not found in this account, 4
 | `fs.write` | write | Inside the workspace, 1 MiB cap, written atomically. |
 | `fs.delete` | destructive | Always needs approval. |
 | `http.get` | read | http/https only. Host must be on the account allowlist. Private, loopback and link-local addresses are refused. Redirects are not followed. |
-| `web.search` | read | Google Custom Search only. Daily search budget per account. |
+| `web.search` | read | Web search through SerpAPI (Google engine). Daily search budget per account. |
 | `respond` | read | Returns text to the user, 4000 chars max. |
 
 Policy rules live in `app/policy_rules.json`. Decisions follow: deny beats
