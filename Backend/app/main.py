@@ -46,9 +46,9 @@ from .store import Store
 
 RELAY_TIMEOUT_S = 20.0  # how long a phone waits for a computer to answer
 log = logging.getLogger("mindsync.auth")
-NO_SIGN_UP_WAITING = "no sign-up is waiting for this email. Start again, or sign in if you already finished."
 ACCOUNT_ALREADY_CREATED = "this account was already created. Sign in with your password."
 CODE_NO_LONGER_USABLE = "that code can no longer be used. Ask for a new code."
+RESET_REFUSED = "that code is wrong, has expired, or was used up. Ask for a new code."
 CODE_EXPIRED = "that code has expired. Ask for a new code."
 
 
@@ -238,10 +238,11 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         return security.sha256_hex(f"pending:{email}:{code}")
 
     def email_code_refusal(account_id: str, now: float) -> str:
-        """Why the account's email code was refused: it was used up, it expired, or the code was wrong."""
+        """Why the account's email code was refused: used up, expired, or wrong. Only the sign-in step that
+        has the password uses this; the reset step always answers RESET_REFUSED."""
         row = store.email_code(account_id)
-        if row is None:
-            return CODE_NO_LONGER_USABLE  # dropped after too many wrong tries, or already used
+        if row is None or row["code_hash"] == "":
+            return CODE_NO_LONGER_USABLE  # none was sent, or it was used up (too many wrong tries, or already used)
         if row["expires_at"] < now:
             return CODE_EXPIRED
         return "invalid code"
@@ -265,6 +266,7 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         """Store a pending sign-up with a new code and email the code. Raises RateLimited or EmailError."""
         pending = store.pending_signup(email)
         if pending and pending["sent_at"] > now - settings.code_resend_s:
+            store.set_pending_password(email, password_hash)  # the newest password wins; the code sent stays valid
             raise RateLimited("a code was sent a moment ago; wait a minute and try again")
         code = new_code()
         store.put_pending_signup(email, password_hash, pending_code_hash(email, code),
@@ -297,9 +299,6 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         # addresses have accounts. Only a new address gets a code, and the code is sent after the response.
         password_hash = security.hash_password(body.password)
         if store.account_by_email(body.email) is None:
-            pending = store.pending_signup(body.email)
-            if pending and pending["sent_at"] > time.time() - settings.code_resend_s:
-                raise RateLimited("a code was sent a moment ago; wait a minute and try again")
             background.add_task(send_signup_code, body.email, password_hash)
         return {
             "email": body.email,
@@ -318,13 +317,14 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             raise HTTPException(429, "too many failed attempts; try again later")
         pending = store.pending_signup(email)
         if pending is None:
-            # Nothing is waiting. If this sign-up already finished (for example the answer was lost on the
-            # way back and the app retried), say so, but only to someone who has the right password.
+            # Nothing is waiting. A finished sign-up is said so only to someone with the right password. Every
+            # other case gets the same answer as a wrong password, so the answer does not reveal which addresses
+            # have accounts.
             acc = store.account_by_email(email)
             if acc is not None and security.verify_password(body.password, acc["password_hash"]):
                 raise HTTPException(409, ACCOUNT_ALREADY_CREATED)
             store.add_login_failure(key, now)
-            raise HTTPException(404, NO_SIGN_UP_WAITING)
+            raise HTTPException(401, "invalid email, password or code")
         # The password must be the one the sign-up was started with, so a code alone cannot create an account.
         if not security.verify_password(body.password, pending["password_hash"]):
             store.add_login_failure(key, now)
@@ -342,6 +342,9 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         if not store.consume_pending_signup(email, pending_code_hash(email, code), now):
             store.record_wrong_pending_code(email, settings.code_max_attempts)
             store.add_login_failure(key, now)
+            after = store.pending_signup(email)
+            if after is not None and after["code_hash"] == "":
+                raise HTTPException(401, CODE_NO_LONGER_USABLE)  # this wrong try used the code up
             raise HTTPException(401, "invalid code")
         account_id = uuid.uuid4().hex
         codes = security.new_recovery_codes()
@@ -373,9 +376,12 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             raise HTTPException(429, "too many failed attempts; try again later")
         pending = store.pending_signup(email)
         if pending is None:
-            # Nothing to resend: the sign-up ended or never started. The app should start it again.
+            # Nothing to resend. A finished sign-up is said so only to someone with the right password.
+            acc = store.account_by_email(email)
+            if acc is not None and security.verify_password(body.password, acc["password_hash"]):
+                raise HTTPException(409, ACCOUNT_ALREADY_CREATED)
             store.add_login_failure(key, now)
-            raise HTTPException(404, NO_SIGN_UP_WAITING)
+            raise HTTPException(401, "invalid email or password")
         if not security.verify_password(body.password, pending["password_hash"]):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid email or password")
@@ -449,7 +455,10 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
 
     @app.post("/v1/auth/password/reset")
     def password_reset(body: ResetPasswordIn):
-        """Sets a new password with the emailed code (or a recovery code). Ends every session of the account."""
+        """Sets a new password with the emailed code or a recovery code, and ends every session of the account.
+        Either code also verifies the address: the code proves the owner, and a recovery code is already enough
+        to sign in with the new password. Every refused code gets the same answer, so the answer does not reveal
+        which addresses have accounts."""
         email = body.email
         now = time.time()
         key = failure_key("reset", email)
@@ -458,23 +467,18 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         acc = store.account_by_email(email)
         code = body.code.strip()
         ok = False
-        by_email = False
-        detail = "invalid code"
         if acc is not None:
             if re.fullmatch(r"\d{6}", code):
                 ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
-                by_email = ok
                 if not ok:
                     store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
-                    detail = email_code_refusal(acc["id"], now)
             else:
                 ok = store.consume_recovery_code(acc["id"], security.hash_recovery(code))
         if not ok:
             store.add_login_failure(key, now)
-            raise HTTPException(401, detail)
+            raise HTTPException(401, RESET_REFUSED)
         store.update_account(acc["id"], password_hash=security.hash_password(body.new_password))
-        if by_email:
-            store.mark_verified(acc["id"])  # the emailed code proves the address belongs to this account
+        store.mark_verified(acc["id"])
         store.delete_sessions(acc["id"])
         return {"changed": True}
 

@@ -157,10 +157,11 @@ class Store:
         return dict(row) if row else None
 
     def consume_email_code(self, account_id: str, code_hash: str, now: float) -> bool:
-        # One DELETE decides the match, so a code works once even under parallel requests.
+        # One UPDATE decides the match, so a code works once even under parallel requests. The row stays,
+        # with its hash cleared, so its sent_at still holds back the next code for a minute.
         with self.tx() as c:
-            cur = c.execute("DELETE FROM email_codes WHERE account_id = ? AND code_hash = ? AND expires_at >= ?",
-                            (account_id, code_hash, now))
+            cur = c.execute("UPDATE email_codes SET code_hash = '' WHERE account_id = ? AND code_hash = ?"
+                            " AND expires_at >= ?", (account_id, code_hash, now))
             return cur.rowcount > 0
 
     def delete_email_code(self, account_id: str) -> None:
@@ -168,9 +169,12 @@ class Store:
             c.execute("DELETE FROM email_codes WHERE account_id = ?", (account_id,))
 
     def record_wrong_email_code(self, account_id: str, max_attempts: int) -> None:
+        """Counts a wrong code. After too many, the code is used up (its hash is cleared). The row stays,
+        so the one-minute wait still applies. The empty hash never matches a real code."""
         with self.tx() as c:
             c.execute("UPDATE email_codes SET attempts = attempts + 1 WHERE account_id = ?", (account_id,))
-            c.execute("DELETE FROM email_codes WHERE account_id = ? AND attempts >= ?", (account_id, max_attempts))
+            c.execute("UPDATE email_codes SET code_hash = '' WHERE account_id = ? AND attempts >= ?",
+                      (account_id, max_attempts))
 
     # ---- sign-ups waiting for their email code -----------------------------
 
@@ -193,6 +197,11 @@ class Store:
     def set_pending_sent_at(self, email: str, sent_at: float) -> None:
         with self.tx() as c:
             c.execute("UPDATE pending_signups SET sent_at = ? WHERE email = ?", (sent_at, email))
+
+    def set_pending_password(self, email: str, password_hash: str) -> None:
+        """A sign-up started again within the wait keeps its code and takes the newest password."""
+        with self.tx() as c:
+            c.execute("UPDATE pending_signups SET password_hash = ? WHERE email = ?", (password_hash, email))
 
     def consume_pending_signup(self, email: str, code_hash: str, now: float) -> bool:
         """Deletes the pending sign-up when the code matches. One statement decides, so a code works once."""

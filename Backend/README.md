@@ -75,9 +75,12 @@ Routes that need a session send `Authorization: Bearer <token>`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/health` | Liveness. |
-| POST | `/auth/signup` | Create an account and email a 6-digit code. Returns the 8 recovery codes once, and `code_sent`. |
+| POST | `/auth/signup` | Email and password (at least 8 characters). Starts a sign-up and emails a 6-digit code to the address. Returns the same answer whether or not the address already has an account. Nothing is created yet. |
+| POST | `/auth/signup/verify` | Email, password and the emailed code. Creates the account and returns the session token and the 8 recovery codes, shown once. |
 | POST | `/auth/code/send` | Email and password. Emails a new 6-digit code. Refused within 60 seconds of the last one (429). |
-| POST | `/auth/signin` | Email, password and the emailed 6-digit code, or a single-use recovery code. A code works once, expires after 10 minutes, and is dropped after 5 wrong tries. Returns a session token. Throttled after repeated failures. |
+| POST | `/auth/signin` | Email and password. A verified email signs in at once. An email not verified yet (older accounts) gets a 6-digit code by email and a 403; send that code with the password to finish. Recovery codes are never accepted here. A code works once, expires after 10 minutes, and is used up after 5 wrong tries. Returns a session token. Throttled after repeated failures. |
+| POST | `/auth/password/forgot` | Email. If the address has an account, emails a 6-digit reset code. Always answers 200, so it does not show which addresses have accounts. |
+| POST | `/auth/password/reset` | Email, a new password, and either the emailed code or a recovery code. Sets the password, ends every session, and verifies the address. Every refused code, and an unknown address, gets the same answer. |
 | POST | `/auth/signout` | End the current session. |
 | GET | `/me` | Current account. |
 | PUT | `/me/allowed-domains` | Set the hosts `http.get` may call. |

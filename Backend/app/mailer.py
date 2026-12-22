@@ -1,4 +1,4 @@
-"""Sends email over SMTP. Used for the 6-digit codes."""
+"""Sends the 6-digit code emails: through Brevo's HTTPS API when it is set up, otherwise over SMTP."""
 
 from __future__ import annotations
 
@@ -108,6 +108,11 @@ def code_email(purpose: str, code: str, ttl_minutes: int) -> tuple[str, str]:
     body = (
         f"Your MindSync {label} code is {code}.\n\n"
         f"It expires in {ttl_minutes} minutes and works once.\n\n"
-        "If you did not ask for this, you can ignore this email. Your account is not changed."
+        + (
+            "If you did not ask to create a MindSync account, you can ignore this email. "
+            "No account is created unless this code is entered."
+            if purpose == "sign-up"
+            else "If you did not ask for this, you can ignore this email. Your account is not changed."
+        )
     )
     return subject, body

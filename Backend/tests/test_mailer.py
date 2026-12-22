@@ -76,6 +76,15 @@ class SelectionTests(unittest.TestCase):
 
 
 class MessageTests(unittest.TestCase):
+    def test_a_sign_up_code_says_no_account_is_made_until_it_is_entered(self):
+        _, body = code_email("sign-up", "048213", 10)
+        self.assertIn("No account is created unless this code is entered.", body)
+        self.assertNotIn("Your account is not changed.", body)
+
+    def test_other_codes_keep_the_account_is_not_changed_line(self):
+        _, body = code_email("password reset", "048213", 10)
+        self.assertIn("Your account is not changed.", body)
+
     def test_code_email_states_the_code_and_the_expiry(self):
         subject, body = code_email("email verification", "048213", 10)
         self.assertEqual(subject, "Confirm your MindSync email")
