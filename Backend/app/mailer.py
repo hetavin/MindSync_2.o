@@ -95,11 +95,19 @@ def build_mailer(settings: Settings) -> Mailer:
     return SmtpMailer(settings)
 
 
-def sign_in_code_email(code: str, ttl_minutes: int) -> tuple[str, str]:
-    subject = "Your MindSync sign-in code"
+CODE_PURPOSES = {
+    "sign-up": ("Confirm your MindSync email", "sign-up"),
+    "sign-in": ("Your MindSync sign-in code", "sign-in"),
+    "password reset": ("Your MindSync password reset code", "password reset"),
+}
+
+
+def code_email(purpose: str, code: str, ttl_minutes: int) -> tuple[str, str]:
+    """The email that carries a 6-digit code. purpose is one of CODE_PURPOSES."""
+    subject, label = CODE_PURPOSES[purpose]
     body = (
-        f"Your MindSync code is {code}.\n\n"
+        f"Your MindSync {label} code is {code}.\n\n"
         f"It expires in {ttl_minutes} minutes and works once.\n\n"
-        "If you did not try to sign in, you can ignore this email."
+        "If you did not ask for this, you can ignore this email. Your account is not changed."
     )
     return subject, body

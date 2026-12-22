@@ -12,26 +12,46 @@ MindSyncApi fakeServer({String validCode = '123456', String token = 'tok-1'}) {
   return MindSyncApi(
     baseUrl: 'https://example.test',
     client: MockClient((request) async {
+      final body = request.body.isEmpty ? <String, dynamic>{} : jsonDecode(request.body) as Map<String, dynamic>;
       switch (request.url.path) {
         case '/v1/auth/signup':
           return http.Response(
-            '{"account_id":"acc1","code_sent":true,'
-            '"recovery_codes":["AAAA-BBBB-CCCC"]}',
+            '{"email":"a@example.com","code_sent":true,"expires_in":600,"note":"..."}',
             201,
           );
+        case '/v1/auth/signup/verify':
+          if (body['code'] == validCode && body['password'] == 'correct horse battery') {
+            return http.Response(
+              '{"account_id":"acc1","email":"a@example.com","token":"$token",'
+              '"recovery_codes":["AAAA-BBBB-CCCC"]}',
+              201,
+            );
+          }
+          return http.Response('{"detail":"invalid email, password or code"}', 401);
+        case '/v1/auth/signup/resend':
+          return http.Response('{"sent":true,"expires_in":600}', 200);
         case '/v1/auth/code/send':
           return http.Response('{"sent":true,"expires_in":600}', 200);
         case '/v1/auth/signin':
-          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          if (body['code'] == '' || body['code'] == null) {
+            return http.Response('{"detail":"email code required"}', 403);
+          }
           if (body['code'] == validCode) return http.Response('{"token":"$token"}', 200);
-          return http.Response('{"detail":"invalid email, password or code"}', 401);
+          return http.Response('{"detail":"invalid code"}', 401);
+        case '/v1/auth/password/forgot':
+          return http.Response('{"sent":true,"expires_in":600}', 200);
+        case '/v1/auth/password/reset':
+          if (body['code'] == validCode) return http.Response('{"changed":true}', 200);
+          return http.Response('{"detail":"invalid code"}', 401);
         case '/v1/me':
           if (request.headers['Authorization'] == 'Bearer $token') {
             return http.Response('{"account_id":"acc1","email":"a@example.com","allowed_domains":[]}', 200);
           }
           return http.Response('{"detail":"sign in required"}', 401);
         case '/v1/auth/signout':
-          return http.Response('{"ok":true}', 200);
+          return http.Response('', 204);
+        case '/v1/auth/signout-all':
+          return http.Response('', 204);
       }
       return http.Response('{"detail":"not found"}', 404);
     }),
@@ -50,16 +70,18 @@ void main() {
       password: 'correct horse battery',
     );
     expect(signUpError, isNull);
-    expect(store.recoveryCode, 'AAAA-BBBB-CCCC');
+    // No account and no recovery codes until the code is entered.
+    expect(store.recoveryCode, '');
     expect(store.sessionToken, isNull);
 
-    final wrong = await store.verifyCode('000000');
+    final wrong = await store.verifySignUpCode('000000');
     expect(wrong, 'invalid email, password or code');
     expect(store.sessionToken, isNull);
 
-    final right = await store.verifyCode('123456');
+    final right = await store.verifySignUpCode('123456');
     expect(right, isNull);
     expect(store.sessionToken, 'tok-1');
+    expect(store.recoveryCode, 'AAAA-BBBB-CCCC');
 
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('mindsync.session_token'), 'tok-1');
@@ -75,6 +97,82 @@ void main() {
     expect(restarted.authStage, AuthFlowStage.welcome);
     expect(restarted.sessionToken, isNull);
     expect(prefs.getString('mindsync.session_token'), isNull);
+  });
+
+  test('sign in always goes to the code step after the password', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = MindSyncStore(api: fakeServer())..authStage = AuthFlowStage.signIn;
+
+    // The password is right: no error and no session yet. The server has emailed a code.
+    final afterPassword = await store.beginSignIn(email: 'a@example.com', password: 'correct horse battery');
+    expect(afterPassword, isNull);
+    expect(store.sessionToken, isNull);
+
+    expect(await store.verifyCode('000000'), 'invalid code');
+    expect(store.sessionToken, isNull);
+
+    expect(await store.verifyCode('123456'), isNull);
+    expect(store.sessionToken, 'tok-1');
+  });
+
+  test('resending a sign-up code uses the sign-up resend, not the sign-in one', () async {
+    final seen = <String>[];
+    final api = MindSyncApi(
+      baseUrl: 'https://example.test',
+      client: MockClient((request) async {
+        seen.add(request.url.path);
+        return http.Response('{"sent":true,"expires_in":600}', 200);
+      }),
+    );
+    final store = MindSyncStore(api: api);
+    await store.beginSignUp(email: 'a@example.com', password: 'correct horse battery');
+
+    expect(await store.resendCode(), isNull);
+    expect(seen.last, '/v1/auth/signup/resend');
+  });
+
+  test('sign out everywhere ends the sessions on the server and on this computer', () async {
+    final api = fakeServer();
+    final store = MindSyncStore(api: api);
+    await store.beginSignUp(email: 'a@example.com', password: 'correct horse battery');
+    await store.verifySignUpCode('123456');
+    expect(store.sessionToken, 'tok-1');
+
+    final error = await store.signOutEverywhere();
+
+    expect(error, isNull);
+    expect(store.sessionToken, isNull);
+    expect(store.authStage, AuthFlowStage.welcome);
+  });
+
+  test('signing out everywhere still signs this computer out when the server cannot be reached', () async {
+    SharedPreferences.setMockInitialValues({});
+    final online = fakeServer();
+    final store = MindSyncStore(api: online);
+    await store.beginSignUp(email: 'a@example.com', password: 'correct horse battery');
+    await store.verifySignUpCode('123456');
+
+    final offlineStore = MindSyncStore(
+      api: MindSyncApi(
+        baseUrl: 'https://example.test',
+        client: MockClient((_) async => throw http.ClientException('no route')),
+      ),
+    )..sessionToken = 'tok-1';
+
+    final error = await offlineStore.signOutEverywhere();
+
+    expect(error, contains('Could not reach'));
+    expect(offlineStore.sessionToken, isNull);
+    expect(offlineStore.authStage, AuthFlowStage.welcome);
+  });
+
+  test('a password reset sends the code and the new password', () async {
+    final store = MindSyncStore(api: fakeServer());
+
+    expect(await store.requestPasswordReset('a@example.com'), isNull);
+    expect(await store.completePasswordReset(code: '000000', newPassword: 'a brand new passphrase'),
+        'invalid code');
+    expect(await store.completePasswordReset(code: '123456', newPassword: 'a brand new passphrase'), isNull);
   });
 
   test('an expired saved session returns to welcome with a notice', () async {

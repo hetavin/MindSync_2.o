@@ -678,7 +678,12 @@ class _DesktopAccountPanel extends StatelessWidget {
               expanded: false,
               height: 40,
               label: 'Sign out of all devices',
-              onPressed: () => store.setAuthStage(AuthFlowStage.signIn),
+              onPressed: () async {
+                final error = await store.signOutEverywhere();
+                if (error != null && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+                }
+              },
             ),
             const SizedBox(width: 10),
             DestructiveSoftButton(

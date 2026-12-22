@@ -126,8 +126,7 @@ CREATE TABLE IF NOT EXISTS devices (
     created_at  REAL NOT NULL
 );
 
--- A row here means the account has not yet proved it owns its email address. Only new
--- accounts get one. Signing in to a verified account needs the password alone.
+-- No longer written: sign-in always needs an emailed code. Kept so existing databases still open.
 CREATE TABLE IF NOT EXISTS email_verifications (
     account_id  TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
     created_at  REAL NOT NULL
@@ -139,6 +138,17 @@ CREATE TABLE IF NOT EXISTS email_codes (
     expires_at  REAL NOT NULL,
     attempts    INTEGER NOT NULL DEFAULT 0,
     sent_at     REAL NOT NULL
+);
+
+-- A sign-up waits here until its email code is entered. No account exists until then,
+-- so nobody can claim an address that they do not control.
+CREATE TABLE IF NOT EXISTS pending_signups (
+    email         TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    code_hash     TEXT NOT NULL,
+    expires_at    REAL NOT NULL,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    sent_at       REAL NOT NULL
 );
 """
 

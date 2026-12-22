@@ -58,22 +58,6 @@ class Store:
                 (account_id, email, password_hash, totp_secret, _dump(recovery_hashes), _dump(allowed_domains), now),
             )
 
-    def mark_unverified(self, account_id: str, now: float) -> None:
-        with self.tx() as c:
-            c.execute(
-                "INSERT INTO email_verifications (account_id, created_at) VALUES (?, ?)"
-                " ON CONFLICT (account_id) DO NOTHING",
-                (account_id, now),
-            )
-
-    def is_unverified(self, account_id: str) -> bool:
-        with self.tx() as c:
-            return c.execute("SELECT 1 FROM email_verifications WHERE account_id = ?", (account_id,)).fetchone() is not None
-
-    def mark_verified(self, account_id: str) -> None:
-        with self.tx() as c:
-            c.execute("DELETE FROM email_verifications WHERE account_id = ?", (account_id,))
-
     def account_by_email(self, email: str) -> dict | None:
         with self.tx() as c:
             return _account(c.execute("SELECT * FROM accounts WHERE email = ?", (email,)).fetchone())
@@ -83,7 +67,7 @@ class Store:
             return _account(c.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone())
 
     def update_account(self, account_id: str, **fields: Any) -> None:
-        allowed = {"recovery_hashes", "allowed_domains", "last_totp_step"}
+        allowed = {"recovery_hashes", "allowed_domains", "last_totp_step", "password_hash"}
         assignments, values = [], []
         for name, value in fields.items():
             if name not in allowed:
@@ -97,6 +81,7 @@ class Store:
 
     def create_session(self, token_hash: str, account_id: str, expires_at: float, now: float) -> None:
         with self.tx() as c:
+            c.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
             c.execute("INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
                       (token_hash, account_id, now, expires_at))
 
@@ -109,8 +94,30 @@ class Store:
         with self.tx() as c:
             c.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
 
+    def delete_sessions(self, account_id: str) -> None:
+        """Ends every session of the account (sign out everywhere, password change)."""
+        with self.tx() as c:
+            c.execute("DELETE FROM sessions WHERE account_id = ?", (account_id,))
+
+    def consume_recovery_code(self, account_id: str, code_hash: str) -> bool:
+        """Uses one recovery code. The update only applies if the stored list is still the one that was read,
+        so two requests cannot both use the same code."""
+        with self.tx() as c:
+            row = c.execute("SELECT recovery_hashes FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if row is None:
+                return False
+            stored = row["recovery_hashes"]
+            hashes = json.loads(stored)
+            if code_hash not in hashes:
+                return False
+            remaining = [h for h in hashes if h != code_hash]
+            cur = c.execute("UPDATE accounts SET recovery_hashes = ? WHERE id = ? AND recovery_hashes = ?",
+                            (_dump(remaining), account_id, stored))
+            return cur.rowcount == 1
+
     def add_login_failure(self, key: str, now: float) -> None:
         with self.tx() as c:
+            c.execute("DELETE FROM login_failures WHERE ts < ?", (now - 86400,))
             c.execute("INSERT INTO login_failures (key, ts) VALUES (?, ?)", (key, now))
 
     def count_login_failures(self, key: str, since: float) -> int:
@@ -150,6 +157,44 @@ class Store:
         with self.tx() as c:
             c.execute("UPDATE email_codes SET attempts = attempts + 1 WHERE account_id = ?", (account_id,))
             c.execute("DELETE FROM email_codes WHERE account_id = ? AND attempts >= ?", (account_id, max_attempts))
+
+    # ---- sign-ups waiting for their email code -----------------------------
+
+    def put_pending_signup(self, email: str, password_hash: str, code_hash: str, expires_at: float, now: float) -> None:
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO pending_signups (email, password_hash, code_hash, expires_at, attempts, sent_at)"
+                " VALUES (?, ?, ?, ?, 0, ?)"
+                " ON CONFLICT (email) DO UPDATE SET password_hash = excluded.password_hash,"
+                " code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0,"
+                " sent_at = excluded.sent_at",
+                (email, password_hash, code_hash, expires_at, now),
+            )
+
+    def pending_signup(self, email: str) -> dict | None:
+        with self.tx() as c:
+            row = c.execute("SELECT * FROM pending_signups WHERE email = ?", (email,)).fetchone()
+        return dict(row) if row else None
+
+    def set_pending_sent_at(self, email: str, sent_at: float) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE pending_signups SET sent_at = ? WHERE email = ?", (sent_at, email))
+
+    def consume_pending_signup(self, email: str, code_hash: str, now: float) -> bool:
+        """Deletes the pending sign-up when the code matches. One statement decides, so a code works once."""
+        with self.tx() as c:
+            cur = c.execute("DELETE FROM pending_signups WHERE email = ? AND code_hash = ? AND expires_at >= ?",
+                            (email, code_hash, now))
+            return cur.rowcount > 0
+
+    def record_wrong_pending_code(self, email: str, max_attempts: int) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE pending_signups SET attempts = attempts + 1 WHERE email = ?", (email,))
+            c.execute("DELETE FROM pending_signups WHERE email = ? AND attempts >= ?", (email, max_attempts))
+
+    def delete_pending_signup(self, email: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM pending_signups WHERE email = ?", (email,))
 
     # ---- daily budgets ------------------------------------------------------
 

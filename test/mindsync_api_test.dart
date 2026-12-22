@@ -11,23 +11,37 @@ void main() {
     );
   }
 
-  test('sign up returns the recovery codes and whether the code was emailed', () async {
+  test('sign up sends the password and reports nothing about the account', () async {
     final api = apiWith((request) {
       expect(request.url.path, '/v1/auth/signup');
+      expect(request.body, contains('"email":"a@example.com"'));
+      return http.Response('{"email":"a@example.com","code_sent":true,"expires_in":600,"note":"..."}', 201);
+    });
+
+    await api.signUp(email: 'a@example.com', password: 'correct horse battery');
+  });
+
+  test('verifying the sign-up code returns the session and the recovery codes', () async {
+    final api = apiWith((request) {
+      expect(request.url.path, '/v1/auth/signup/verify');
+      expect(request.body, contains('"code":"123456"'));
       return http.Response(
-        '{"account_id":"acc1","code_sent":true,'
-        '"recovery_codes":["AAAA-BBBB-CCCC","DDDD-EEEE-FFFF"]}',
+        '{"account_id":"acc1","token":"tok-1","recovery_codes":["AAAA-BBBB-CCCC","DDDD-EEEE-FFFF"]}',
         201,
       );
     });
 
-    final result = await api.signUp(email: 'a@example.com', password: 'correct horse battery');
+    final session = await api.verifySignUp(
+      email: 'a@example.com',
+      password: 'correct horse battery',
+      code: '123456',
+    );
 
-    expect(result.codeSent, isTrue);
-    expect(result.recoveryCodes, ['AAAA-BBBB-CCCC', 'DDDD-EEEE-FFFF']);
+    expect(session.token, 'tok-1');
+    expect(session.recoveryCodes, ['AAAA-BBBB-CCCC', 'DDDD-EEEE-FFFF']);
   });
 
-  test('sign in returns the session token and sends the code', () async {
+  test('sign in returns the session token once the code is sent', () async {
     final api = apiWith((request) {
       expect(request.url.path, '/v1/auth/signin');
       expect(request.body, contains('"code":"123456"'));
@@ -39,23 +53,34 @@ void main() {
     expect(token, 'tok-1');
   });
 
+  test('sign in without a code is answered with 403, so the app asks for the code', () async {
+    final api = apiWith((_) => http.Response('{"detail":"email code required"}', 403));
+
+    expect(
+      () => api.signIn(email: 'a@example.com', password: 'pw-long-enough'),
+      throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 403)),
+    );
+  });
+
   test('a rejected code shows the server message', () async {
-    final api = apiWith((_) => http.Response('{"detail":"invalid email, password or code"}', 401));
+    final api = apiWith((_) => http.Response('{"detail":"invalid code"}', 401));
 
     expect(
       () => api.signIn(email: 'a@example.com', password: 'pw', code: '000000'),
       throwsA(isA<ApiException>()
           .having((e) => e.statusCode, 'status', 401)
-          .having((e) => e.message, 'message', 'invalid email, password or code')),
+          .having((e) => e.message, 'message', 'invalid code')),
     );
   });
 
-  test('a duplicate email gets a readable message', () async {
-    final api = apiWith((_) => http.Response('{"detail":"email already registered"}', 409));
+  test('a rate limit shows the server message', () async {
+    final api = apiWith((_) => http.Response('{"detail":"too many failed attempts; try again later"}', 429));
 
     expect(
-      () => api.signUp(email: 'a@example.com', password: 'correct horse battery'),
-      throwsA(isA<ApiException>().having((e) => e.message, 'message', 'email already registered')),
+      () => api.resetPassword(email: 'a@example.com', code: '123456', newPassword: 'a brand new passphrase'),
+      throwsA(isA<ApiException>()
+          .having((e) => e.statusCode, 'status', 429)
+          .having((e) => e.message, 'message', 'too many failed attempts; try again later')),
     );
   });
 

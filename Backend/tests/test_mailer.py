@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 
 from app.config import Settings
-from app.mailer import BrevoMailer, EmailError, SmtpMailer, build_mailer, sign_in_code_email
+from app.mailer import BrevoMailer, EmailError, SmtpMailer, build_mailer, code_email
 from tests.helpers import make_settings
 
 
@@ -77,7 +77,7 @@ class SelectionTests(unittest.TestCase):
 
 class MessageTests(unittest.TestCase):
     def test_code_email_states_the_code_and_the_expiry(self):
-        subject, body = sign_in_code_email("048213", 10)
+        subject, body = code_email("sign-in", "048213", 10)
         self.assertEqual(subject, "Your MindSync sign-in code")
         self.assertIn("code is 048213.", body)
         self.assertIn("expires in 10 minutes", body)

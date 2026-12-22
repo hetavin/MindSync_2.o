@@ -17,6 +17,8 @@ enum AuthFlowStage {
   welcome,
   createAccount,
   signIn,
+  passwordResetRequest,
+  passwordResetCode,
   secondStepCode,
   recoveryCode,
   approveComputer,
@@ -67,6 +69,10 @@ class MindSyncStore extends ChangeNotifier {
 
   // Kept only between the password step and the code step. Never stored.
   String _pendingPassword = '';
+  /// True from the sign-up password step until its code is verified. Decides which code call runs.
+  bool _signingUp = false;
+  /// The address a password reset was requested for.
+  String _resetEmail = '';
 
   static const _tokenKey = 'mindsync.session_token';
   /// The id the server gave this install. Kept so the install is not registered twice.
@@ -126,14 +132,14 @@ class MindSyncStore extends ChangeNotifier {
     }
   }
 
-  /// Step 1 of sign-up: creates the account on the server.
-  /// Returns an error message to show, or null when the next step can start.
+  /// Step 1 of sign-up: the server emails a code if the address is new. No account exists yet.
+  /// Returns an error message to show, or null when the code step can start.
   Future<String?> beginSignUp({required String email, required String password}) async {
     try {
-      final result = await api.signUp(email: email, password: password);
+      await api.signUp(email: email, password: password);
       userEmail = email;
       _pendingPassword = password;
-      recoveryCode = result.recoveryCodes.join('\n');
+      _signingUp = true;
       notifyListeners();
       return null;
     } on ApiException catch (e) {
@@ -143,29 +149,49 @@ class MindSyncStore extends ChangeNotifier {
     }
   }
 
-  /// Step 1 of sign-in: checks the password.
-  /// A verified account is signed in straight away (sessionToken is set when null is returned).
-  /// A new account whose email is not yet verified gets a code emailed and goes to the code step.
-  /// Returns an error message to show, or null.
+  /// Step 2 of sign-up: the emailed code creates the account and signs in.
+  /// Returns an error message to show, or null. On success [recoveryCode] holds the codes to show once.
+  Future<String?> verifySignUpCode(String code) async {
+    try {
+      final session = await api.verifySignUp(email: userEmail, password: _pendingPassword, code: code);
+      recoveryCode = session.recoveryCodes.join('\n');
+      _signingUp = false;
+      await _adoptSession(session.token);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
+  }
+
+  /// Step 1 of sign-in: checks the password. The server then emails a code and answers 403,
+  /// which moves the app to the code step. Returns an error message to show, or null for that case.
   Future<String?> beginSignIn({required String email, required String password}) async {
     userEmail = email;
     _pendingPassword = password;
+    _signingUp = false;
     try {
       final token = await api.signIn(email: email, password: password);
       await _adoptSession(token);
       return null;
     } on ApiException catch (e) {
-      if (e.statusCode == 403) return resendCode();
+      if (e.statusCode == 403) return null; // the code was emailed; the code step is next
       return e.message;
     } catch (_) {
       return 'Could not reach the MindSync server. Check your internet connection.';
     }
   }
 
-  /// Emails a new code to the account on the code step. Returns an error message, or null.
+  /// Emails a new code on the code step, for the sign-up or the sign-in in progress.
+  /// Returns an error message, or null.
   Future<String?> resendCode() async {
     try {
-      await api.sendCode(email: userEmail, password: _pendingPassword);
+      if (_signingUp) {
+        await api.resendSignUpCode(email: userEmail, password: _pendingPassword);
+      } else {
+        await api.sendCode(email: userEmail, password: _pendingPassword);
+      }
       return null;
     } on ApiException catch (e) {
       return e.message;
@@ -174,7 +200,7 @@ class MindSyncStore extends ChangeNotifier {
     }
   }
 
-  /// Last step of sign-in or sign-up: checks the 6-digit code and starts a session.
+  /// Last step of sign-in: checks the 6-digit code (or a recovery code) and starts a session.
   /// Returns an error message to show, or null when signed in.
   Future<String?> verifyCode(String code) async {
     try {
@@ -186,6 +212,39 @@ class MindSyncStore extends ChangeNotifier {
     } catch (_) {
       return 'Could not reach the MindSync server. Check your internet connection.';
     }
+  }
+
+  /// Forgot password, step 1: emails a reset code if the address has an account.
+  /// Returns an error message, or null when the code step can start (the answer is the same either way).
+  Future<String?> requestPasswordReset(String email) async {
+    try {
+      await api.requestPasswordReset(email: email);
+      _resetEmail = email;
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
+  }
+
+  /// Forgot password, step 2: sets the new password with the emailed code (or a recovery code).
+  /// Returns an error message, or null when the password was changed.
+  Future<String?> completePasswordReset({required String code, required String newPassword}) async {
+    try {
+      await api.resetPassword(email: _resetEmail, code: code, newPassword: newPassword);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
+  }
+
+  /// The recovery codes were saved by the user: remove them from memory.
+  void finishRecoveryCodes() {
+    recoveryCode = '';
+    notifyListeners();
   }
 
   /// Keeps a new session: saves it, loads the devices and starts the live connection.
@@ -209,6 +268,7 @@ class MindSyncStore extends ChangeNotifier {
     thisDeviceId = null;
     devicesNotice = null;
     _pendingPassword = '';
+    _signingUp = false;
     recoveryCode = '';
     authNotice = null;
     authStage = AuthFlowStage.welcome;
@@ -222,6 +282,22 @@ class MindSyncStore extends ChangeNotifier {
       }
     }
     await _clearSavedSession();
+  }
+
+  /// Ends every session of the account on the server (all devices), then signs this one out.
+  /// Returns an error message when the server could not be reached; this device is signed out either way.
+  Future<String?> signOutEverywhere() async {
+    final token = sessionToken;
+    String? error;
+    if (token != null) {
+      try {
+        await api.signOutEverywhere(token);
+      } catch (_) {
+        error = 'Could not reach the MindSync server. This computer is signed out, but other devices may still be signed in.';
+      }
+    }
+    await signOut();
+    return error;
   }
 
   // Theme & Settings
