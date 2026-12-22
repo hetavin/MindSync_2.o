@@ -1,6 +1,7 @@
 """HTTP API. Every request that touches user data takes its account id from the session token and nowhere else."""
 
 import json
+import logging
 import re
 import secrets
 import time
@@ -8,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from . import security
@@ -21,7 +22,7 @@ from .engine.policy import PolicyEngine
 from .engine.runner import RunEnv
 from .engine.tools import ToolRegistry
 from .engine.tools_builtin import default_registry
-from .mailer import EmailError, Mailer, build_mailer, sign_in_code_email
+from .mailer import EmailError, Mailer, build_mailer, code_email
 from .relay import NotOnline, Relay, RelayTimeout
 from .schemas import (
     FilesRequestIn,
@@ -29,10 +30,13 @@ from .schemas import (
     DecisionIn,
     DeviceApproveIn,
     DeviceIn,
+    EmailIn,
+    ResetPasswordIn,
     RunIn,
     SendCodeIn,
     SignInIn,
     SignUpIn,
+    SignUpVerifyIn,
     TeachIn,
     UnderstandIn,
     ValidateIn,
@@ -40,6 +44,7 @@ from .schemas import (
 from .store import Store
 
 RELAY_TIMEOUT_S = 20.0  # how long a phone waits for a computer to answer
+log = logging.getLogger("mindsync.auth")
 
 
 @dataclass(frozen=True)
@@ -197,17 +202,43 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             "download_url": settings.app_download.get(key),
         }
 
+    # A password that is never stored. Checking it for an unknown email keeps the answer time the same.
+    dummy_hash = security.hash_password(secrets.token_urlsafe(16))
+    code_minutes = max(1, int(settings.code_ttl_s // 60))
+
+    def check_password(acc: dict | None, password: str) -> bool:
+        ok = security.verify_password(password, acc["password_hash"] if acc else dummy_hash)
+        return acc is not None and ok
+
+    def failure_key(kind: str, email: str) -> str:
+        return security.sha256_hex(f"{kind}:{email}")
+
+    def throttled(key: str, now: float) -> bool:
+        return store.count_login_failures(key, now - settings.signin_window_s) >= settings.signin_max_failures
+
+    def start_session(account_id: str, now: float) -> tuple[str, float]:
+        token = security.new_token()
+        expires = now + settings.session_ttl_s
+        store.create_session(security.sha256_hex(token), account_id, expires, now)
+        return token, expires
+
+    def new_code() -> str:
+        return f"{secrets.randbelow(1_000_000):06d}"
+
     def email_code_hash(account_id: str, code: str) -> str:
         return security.sha256_hex(f"{account_id}:{code}")
 
-    def issue_email_code(account_id: str, email: str, now: float) -> None:
-        """Make a new 6-digit code, store only its hash, and email it."""
+    def pending_code_hash(email: str, code: str) -> str:
+        return security.sha256_hex(f"pending:{email}:{code}")
+
+    def issue_email_code(account_id: str, email: str, now: float, purpose: str) -> None:
+        """Make a new 6-digit code for an account, store only its hash, and email it."""
         active = store.email_code(account_id)
         if active and active["sent_at"] > now - settings.code_resend_s:
             raise RateLimited("a code was sent a moment ago; wait a minute and try again")
-        code = f"{secrets.randbelow(1_000_000):06d}"
+        code = new_code()
         store.put_email_code(account_id, email_code_hash(account_id, code), now + settings.code_ttl_s, now)
-        subject, body = sign_in_code_email(code, max(1, int(settings.code_ttl_s // 60)))
+        subject, body = code_email(purpose, code, code_minutes)
         try:
             mailer.send(email, subject, body)
         except EmailError as exc:
@@ -215,98 +246,204 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             store.delete_email_code(account_id)
             raise HTTPException(503, str(exc))
 
+    def issue_signup_code(email: str, password_hash: str, now: float) -> None:
+        """Store a pending sign-up with a new code and email the code. Raises RateLimited or EmailError."""
+        pending = store.pending_signup(email)
+        if pending and pending["sent_at"] > now - settings.code_resend_s:
+            raise RateLimited("a code was sent a moment ago; wait a minute and try again")
+        code = new_code()
+        store.put_pending_signup(email, password_hash, pending_code_hash(email, code),
+                                 now + settings.code_ttl_s, now)
+        subject, body = code_email("sign-up", code, code_minutes)
+        try:
+            mailer.send(email, subject, body)
+        except EmailError:
+            store.set_pending_sent_at(email, 0)  # the user never got it: allow an immediate retry
+            raise
+
+    def send_signup_code(email: str, password_hash: str) -> None:
+        """Runs after the response has gone out, so a new and an existing address answer equally fast."""
+        try:
+            issue_signup_code(email, password_hash, time.time())
+        except RateLimited:
+            pass
+        except EmailError as exc:
+            log.warning("sign-up code not sent: %s", exc)
+
+    def send_reset_code(account_id: str, email: str) -> None:
+        try:
+            issue_email_code(account_id, email, time.time(), "password reset")
+        except (RateLimited, HTTPException) as exc:
+            log.warning("password reset code not sent: %s", exc)
+
     @app.post("/v1/auth/signup", status_code=201)
-    def signup(body: SignUpIn):
-        if store.account_by_email(body.email):
-            raise HTTPException(409, "an account with this email already exists")
+    def signup(body: SignUpIn, background: BackgroundTasks):
+        # The answer is the same for a new and an existing address, so it does not reveal which
+        # addresses have accounts. Only a new address gets a code, and the code is sent after the response.
+        password_hash = security.hash_password(body.password)
+        if store.account_by_email(body.email) is None:
+            pending = store.pending_signup(body.email)
+            if pending and pending["sent_at"] > time.time() - settings.code_resend_s:
+                raise RateLimited("a code was sent a moment ago; wait a minute and try again")
+            background.add_task(send_signup_code, body.email, password_hash)
+        return {
+            "email": body.email,
+            "code_sent": True,
+            "expires_in": int(settings.code_ttl_s),
+            "note": "If this email is new, a 6-digit code was sent to it. If you already have an account, sign in instead.",
+        }
+
+    @app.post("/v1/auth/signup/verify", status_code=201)
+    def signup_verify(body: SignUpVerifyIn):
+        """Creates the account once its email code is right. Returns the first session and the recovery codes (once)."""
+        email = body.email
+        now = time.time()
+        key = failure_key("signup", email)
+        if throttled(key, now):
+            raise HTTPException(429, "too many failed attempts; try again later")
+        pending = store.pending_signup(email)
+        # The password must be the one the sign-up was started with, so a code alone cannot create an account.
+        password_ok = security.verify_password(body.password, pending["password_hash"] if pending else dummy_hash)
+        code = body.code.strip()
+        ok = False
+        if pending and password_ok and re.fullmatch(r"\d{6}", code):
+            ok = store.consume_pending_signup(email, pending_code_hash(email, code), now)
+            if not ok:
+                store.record_wrong_pending_code(email, settings.code_max_attempts)
+        if not ok:
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid email, password or code")
         account_id = uuid.uuid4().hex
         codes = security.new_recovery_codes()
-        now = time.time()
         store.create_account(
             account_id=account_id,
-            email=body.email,
-            password_hash=security.hash_password(body.password),
+            email=email,
+            password_hash=pending["password_hash"],
             totp_secret="",  # column kept for existing databases; no longer used
             recovery_hashes=[security.hash_recovery(c) for c in codes],
             allowed_domains=[],
             now=now,
         )
-        # The account exists even if mail fails; the app can ask for a new code.
-        store.mark_unverified(account_id, now)
-        code_sent = True
-        try:
-            issue_email_code(account_id, body.email, now)
-        except HTTPException:
-            code_sent = False
+        token, expires = start_session(account_id, now)
         return {
             "account_id": account_id,
-            "email": body.email,
-            "code_sent": code_sent,
+            "email": email,
+            "token": token,
+            "expires_at": iso(expires),
             "recovery_codes": codes,
-            "note": "A 6-digit code was emailed to you. The recovery codes are shown only once.",
+            "note": "The recovery codes are shown only once. Each works once.",
         }
+
+    @app.post("/v1/auth/signup/resend")
+    def signup_resend(body: SendCodeIn):
+        email = body.email.strip().lower()
+        now = time.time()
+        key = failure_key("signup", email)
+        if throttled(key, now):
+            raise HTTPException(429, "too many failed attempts; try again later")
+        pending = store.pending_signup(email)
+        password_ok = security.verify_password(body.password, pending["password_hash"] if pending else dummy_hash)
+        if pending is None or not password_ok:
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid email or password")
+        try:
+            issue_signup_code(email, pending["password_hash"], now)
+        except EmailError as exc:
+            raise HTTPException(503, str(exc))
+        return {"sent": True, "expires_in": int(settings.code_ttl_s)}
 
     @app.post("/v1/auth/code/send")
     def send_code(body: SendCodeIn):
         email = body.email.strip().lower()
         now = time.time()
-        key = security.sha256_hex("signin:" + email)
-        if store.count_login_failures(key, now - settings.signin_window_s) >= settings.signin_max_failures:
+        key = failure_key("signin", email)
+        if throttled(key, now):
             raise HTTPException(429, "too many failed sign-in attempts; try again later")
         acc = store.account_by_email(email)
-        if acc is None or not security.verify_password(body.password, acc["password_hash"]):
+        if not check_password(acc, body.password):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid email or password")
-        issue_email_code(acc["id"], acc["email"], now)
+        issue_email_code(acc["id"], acc["email"], now, "sign-in")
         return {"sent": True, "expires_in": int(settings.code_ttl_s)}
-
-    def _use_recovery_code(acc: dict, code: str) -> bool:
-        """Accepts a recovery code once; it is removed from the account when used."""
-        h = security.hash_recovery(code)
-        if h not in acc["recovery_hashes"]:
-            return False
-        store.update_account(acc["id"], recovery_hashes=[x for x in acc["recovery_hashes"] if x != h])
-        return True
 
     @app.post("/v1/auth/signin")
     def signin(body: SignInIn):
+        """Every sign-in needs the password and an emailed code (or a recovery code).
+
+        The first request has no code: the server emails one and answers 403. The second request
+        sends the code and gets the session. A code can be used once.
+        """
         email = body.email.strip().lower()
         now = time.time()
-        key = security.sha256_hex("signin:" + email)
-        if store.count_login_failures(key, now - settings.signin_window_s) >= settings.signin_max_failures:
+        key = failure_key("signin", email)
+        if throttled(key, now):
             raise HTTPException(429, "too many failed sign-in attempts; try again later")
         acc = store.account_by_email(email)
-        ok = acc is not None and security.verify_password(body.password, acc["password_hash"])
-        if not ok:
+        if not check_password(acc, body.password):
             store.add_login_failure(key, now)
             raise HTTPException(401, "invalid email or password")
         code = body.code.strip()
-        if store.is_unverified(acc["id"]):
-            # A new account: the 6-digit code from its signup email (or a recovery code) is required once.
-            if not code:
-                raise HTTPException(403, "email verification required")
+        if not code:
+            try:
+                issue_email_code(acc["id"], acc["email"], now, "sign-in")
+            except RateLimited:
+                pass  # a code from the last minute is still valid; the user needs no new one
+            raise HTTPException(403, "email code required")
+        if re.fullmatch(r"\d{6}", code):
+            ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
+            if not ok:
+                store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
+        else:
+            ok = store.consume_recovery_code(acc["id"], security.hash_recovery(code))
+        if not ok:
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid code")
+        token, expires = start_session(acc["id"], now)
+        return {"token": token, "expires_at": iso(expires)}
+
+    @app.post("/v1/auth/password/forgot")
+    def password_forgot(body: EmailIn, background: BackgroundTasks):
+        # Same answer whether or not the address has an account. The code is sent after the response.
+        acc = store.account_by_email(body.email)
+        if acc is not None:
+            background.add_task(send_reset_code, acc["id"], acc["email"])
+        return {"sent": True, "expires_in": int(settings.code_ttl_s)}
+
+    @app.post("/v1/auth/password/reset")
+    def password_reset(body: ResetPasswordIn):
+        """Sets a new password with the emailed code (or a recovery code). Ends every session of the account."""
+        email = body.email
+        now = time.time()
+        key = failure_key("reset", email)
+        if throttled(key, now):
+            raise HTTPException(429, "too many failed attempts; try again later")
+        acc = store.account_by_email(email)
+        code = body.code.strip()
+        ok = False
+        if acc is not None:
             if re.fullmatch(r"\d{6}", code):
                 ok = store.consume_email_code(acc["id"], email_code_hash(acc["id"], code), now)
                 if not ok:
                     store.record_wrong_email_code(acc["id"], settings.code_max_attempts)
             else:
-                ok = _use_recovery_code(acc, code)
-            if not ok:
-                store.add_login_failure(key, now)
-                raise HTTPException(401, "invalid code")
-            store.mark_verified(acc["id"])
-        elif code and not re.fullmatch(r"\d{6}", code):
-            # A recovery code still works on a verified account (it is used up when used).
-            _use_recovery_code(acc, code)
-        token = security.new_token()
-        expires = now + settings.session_ttl_s
-        store.create_session(security.sha256_hex(token), acc["id"], expires, now)
-        return {"token": token, "expires_at": iso(expires)}
+                ok = store.consume_recovery_code(acc["id"], security.hash_recovery(code))
+        if not ok:
+            store.add_login_failure(key, now)
+            raise HTTPException(401, "invalid code")
+        store.update_account(acc["id"], password_hash=security.hash_password(body.new_password))
+        store.delete_sessions(acc["id"])
+        return {"changed": True}
 
     @app.post("/v1/auth/signout", status_code=204)
     def signout(authorization: str | None = Header(default=None)):
         if authorization and authorization.startswith("Bearer "):
             store.delete_session(security.sha256_hex(authorization[len("Bearer "):].strip()))
+        return Response(status_code=204)
+
+    @app.post("/v1/auth/signout-all", status_code=204)
+    def signout_all(acc: Account = Depends(current_account)):
+        """Ends every session of the account, on every device."""
+        store.delete_sessions(acc.id)
         return Response(status_code=204)
 
     @app.get("/v1/me")

@@ -20,6 +20,9 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
   final _deviceNameCtrl = TextEditingController();
   final _passwordConfirmCtrl = TextEditingController();
   final _recoveryInputCtrl = TextEditingController();
+  final _resetCodeCtrl = TextEditingController();
+  final _newPasswordCtrl = TextEditingController();
+  final _newPasswordRepeatCtrl = TextEditingController();
   final List<TextEditingController> _otpCtrls =
       List.generate(6, (_) => TextEditingController());
   final List<FocusNode> _otpFocusNodes =
@@ -41,6 +44,9 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
     _deviceNameCtrl.dispose();
     _passwordConfirmCtrl.dispose();
     _recoveryInputCtrl.dispose();
+    _resetCodeCtrl.dispose();
+    _newPasswordCtrl.dispose();
+    _newPasswordRepeatCtrl.dispose();
     for (final c in _otpCtrls) {
       c.dispose();
     }
@@ -94,7 +100,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
       ),
     ).then((confirmed) {
       if (confirmed == true && mounted) {
-        widget.store.setAuthStage(AuthFlowStage.signIn);
+        widget.store.signOut();
       }
     });
   }
@@ -121,6 +127,12 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         break;
       case AuthFlowStage.signIn:
         content = _buildSignIn(context);
+        break;
+      case AuthFlowStage.passwordResetRequest:
+        content = _buildPasswordResetRequest(context);
+        break;
+      case AuthFlowStage.passwordResetCode:
+        content = _buildPasswordResetCode(context);
         break;
       case AuthFlowStage.secondStepCode:
         content = _buildSecondStepCode(context);
@@ -329,6 +341,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     return;
                   }
                   _isSignUpPath = true;
+                  _useRecoveryCode = false;
                   widget.store.setAuthStage(AuthFlowStage.secondStepCode);
                 },
         ),
@@ -417,7 +430,6 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               );
               return;
             }
-                  final isDesktop = MediaQuery.of(context).size.width >= 760;
                   setState(() => _busy = true);
                   final error = await widget.store.beginSignIn(
                     email: email,
@@ -429,14 +441,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     _showError('Could not sign in', error);
                     return;
                   }
+                  // The password was right. The server has emailed a code, so the code step comes next.
                   _isSignUpPath = false;
-                  if (widget.store.sessionToken != null) {
-                    // Verified account: the password was enough. Same destination as after the code.
-                    widget.store.setAuthStage(
-                      isDesktop ? AuthFlowStage.authenticated : AuthFlowStage.setupDevice,
-                    );
-                    return;
-                  }
                   widget.store.setAuthStage(AuthFlowStage.secondStepCode);
                 },
         ),
@@ -457,6 +463,18 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
           const SizedBox(height: 16),
         ] else
           const SizedBox(height: 14),
+        Center(
+          child: TextButton(
+            onPressed: () {
+              _isSignUpPath = false;
+              widget.store.setAuthStage(AuthFlowStage.passwordResetRequest);
+            },
+            child: Text(
+              'Forgot password?',
+              style: TextStyle(color: c.blue, fontWeight: FontWeight.w500),
+            ),
+          ),
+        ),
         Center(
           child: TextButton(
             onPressed: () {
@@ -481,7 +499,9 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         BackHeader(
           backLabel: 'Back',
           title: 'Enter your code',
-          subtitle: 'We emailed a 6-digit code to ${widget.store.userEmail}.',
+          subtitle: _isSignUpPath
+              ? 'If ${widget.store.userEmail} is a new address, we emailed a 6-digit code to it.'
+              : 'We emailed a 6-digit code to ${widget.store.userEmail}.',
           onBack: () => widget.store.setAuthStage(
             _isSignUpPath ? AuthFlowStage.createAccount : AuthFlowStage.signIn,
           ),
@@ -503,13 +523,15 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   constraints: const BoxConstraints(maxWidth: 48),
                   child: SizedBox(
                     height: 54,
-                    child: TextField(
+                    child: Focus(
+                      onKeyEvent: (_, event) => _onOtpKey(i, event),
+                      child: TextField(
                       controller: _otpCtrls[i],
                       focusNode: _otpFocusNodes[i],
                       textAlign: TextAlign.center,
                       keyboardType: TextInputType.number,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      maxLength: 1,
+                      autofillHints: i == 0 ? const [AutofillHints.oneTimeCode] : null,
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.w700,
@@ -521,11 +543,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                         filled: true,
                         fillColor: c.surface,
                       ),
-                      onChanged: (val) {
-                        if (val.isNotEmpty && i < 5) {
-                          FocusScope.of(context).nextFocus();
-                        }
-                      },
+                      onChanged: (val) => _onOtpChanged(i, val),
+                    ),
                     ),
                   ),
                 ),
@@ -572,8 +591,11 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     }
                   }
 
+                  final desktop = MediaQuery.of(context).size.width >= 760;
                   setState(() => _busy = true);
-                  final error = await widget.store.verifyCode(code);
+                  final error = _isSignUpPath
+                      ? await widget.store.verifySignUpCode(code)
+                      : await widget.store.verifyCode(code);
                   if (!mounted) return;
                   setState(() => _busy = false);
                   if (error != null) {
@@ -582,11 +604,10 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   }
                   // Sign-up: show the recovery codes first. Sign-in on a computer goes
                   // straight in. Sign-in on a phone still runs its setup step.
-                  final isDesktop = MediaQuery.of(context).size.width >= 760;
                   widget.store.setAuthStage(
                     _isSignUpPath
                         ? AuthFlowStage.recoveryCode
-                        : (isDesktop
+                        : (desktop
                             ? AuthFlowStage.authenticated
                             : AuthFlowStage.setupDevice),
                   );
@@ -617,6 +638,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
             ),
           ),
         ),
+        // A recovery code cannot be used during sign-up: those codes are only made once the account exists.
+        if (!_isSignUpPath)
         Center(
           child: TextButton(
             onPressed: () => setState(() {
@@ -638,16 +661,199 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
     );
   }
 
-  Widget _buildRecoveryCode(BuildContext context) {
+  /// Moves between the six code boxes. A pasted code fills the boxes from this one on.
+  void _onOtpChanged(int index, String value) {
+    final digits = value.replaceAll(RegExp(r'\D'), '');
+    if (digits.isEmpty) return; // a cleared box: the key handler below goes back on Backspace
+    if (digits.length <= 2) {
+      // One digit typed. If the box already had one, the newest digit wins.
+      _otpCtrls[index].text = digits[digits.length - 1];
+      _otpCtrls[index].selection = const TextSelection.collapsed(offset: 1);
+      if (index < 5) _otpFocusNodes[index + 1].requestFocus();
+      return;
+    }
+    // A pasted code: fill the boxes from this one on.
+    var last = index;
+    for (var k = 0; k < digits.length && index + k < 6; k++) {
+      _otpCtrls[index + k].text = digits[k];
+      last = index + k;
+    }
+    _otpFocusNodes[last < 5 ? last + 1 : 5].requestFocus();
+  }
+
+  /// Backspace in an empty box moves to the box before it.
+  KeyEventResult _onOtpKey(int index, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.backspace &&
+        index > 0 &&
+        _otpCtrls[index].text.isEmpty) {
+      _otpCtrls[index - 1].clear();
+      _otpFocusNodes[index - 1].requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Widget _buildPasswordResetRequest(BuildContext context) {
     final c = context.msColors;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         BackHeader(
           backLabel: 'Back',
-          title: 'Save your recovery code',
-          onBack: () =>
-              widget.store.setAuthStage(AuthFlowStage.secondStepCode),
+          onBack: () => widget.store.setAuthStage(AuthFlowStage.signIn),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Reset your password',
+          style: TextStyle(
+            fontSize: 28,
+            fontWeight: FontWeight.w700,
+            color: c.label,
+            letterSpacing: -0.6,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'If this address has an account, we will email a 6-digit code to it.',
+          style: TextStyle(fontSize: 14, color: c.secondaryLabel),
+        ),
+        const SizedBox(height: 20),
+        const SectionLabel('Email'),
+        TextField(
+          controller: _emailCtrl,
+          decoration: const InputDecoration(hintText: 'you@example.com'),
+        ),
+        const SizedBox(height: 18),
+        PrimaryButton(
+          label: _busy ? 'Sending code...' : 'Send code',
+          onPressed: _busy
+              ? null
+              : () async {
+                  final email = _emailCtrl.text.trim();
+                  if (!_isValidEmail(email)) {
+                    _showError(
+                      'Check your email',
+                      'Enter a valid email address, like name@example.com.',
+                    );
+                    return;
+                  }
+                  setState(() => _busy = true);
+                  final error = await widget.store.requestPasswordReset(email);
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  if (error != null) {
+                    _showError('Could not send the code', error);
+                    return;
+                  }
+                  widget.store.setAuthStage(AuthFlowStage.passwordResetCode);
+                },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPasswordResetCode(BuildContext context) {
+    final c = context.msColors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        BackHeader(
+          backLabel: 'Back',
+          onBack: () => widget.store.setAuthStage(AuthFlowStage.passwordResetRequest),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Enter your code',
+          style: TextStyle(
+            fontSize: 28,
+            fontWeight: FontWeight.w700,
+            color: c.label,
+            letterSpacing: -0.6,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Type the 6-digit code from your email, or one of your recovery codes. Changing the password ends your sign-in on every device.',
+          style: TextStyle(fontSize: 14, color: c.secondaryLabel, height: 1.35),
+        ),
+        const SizedBox(height: 20),
+        const SectionLabel('Code'),
+        TextField(
+          controller: _resetCodeCtrl,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(hintText: '6-digit code or XXXX-XXXX-XXXX'),
+        ),
+        const SizedBox(height: 14),
+        const SectionLabel('New password'),
+        _PasswordField(
+          controller: _newPasswordCtrl,
+          hintText: 'At least 8 characters',
+        ),
+        const SizedBox(height: 14),
+        const SectionLabel('Repeat new password'),
+        _PasswordField(
+          controller: _newPasswordRepeatCtrl,
+          hintText: 'Type the same password again',
+        ),
+        const SizedBox(height: 18),
+        PrimaryButton(
+          label: _busy ? 'Saving...' : 'Change password',
+          onPressed: _busy
+              ? null
+              : () async {
+                  if (_resetCodeCtrl.text.trim().isEmpty) {
+                    _showError('Enter the code', 'Type the code from your email, or a recovery code.');
+                    return;
+                  }
+                  if (_newPasswordCtrl.text.length < 8) {
+                    _showError('Password too short', 'Your password needs at least 8 characters.');
+                    return;
+                  }
+                  if (_newPasswordCtrl.text != _newPasswordRepeatCtrl.text) {
+                    _showError('Passwords do not match', 'Type the same password in both boxes.');
+                    return;
+                  }
+                  final messenger = ScaffoldMessenger.of(context);
+                  setState(() => _busy = true);
+                  final error = await widget.store.completePasswordReset(
+                    code: _resetCodeCtrl.text.trim(),
+                    newPassword: _newPasswordCtrl.text,
+                  );
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  if (error != null) {
+                    _showError('Could not change the password', error);
+                    return;
+                  }
+                  _resetCodeCtrl.clear();
+                  _newPasswordCtrl.clear();
+                  _newPasswordRepeatCtrl.clear();
+                  _passwordCtrl.clear();
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('Password changed. Sign in with the new password.')),
+                  );
+                  widget.store.setAuthStage(AuthFlowStage.signIn);
+                },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecoveryCode(BuildContext context) {
+    final c = context.msColors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // No Back here: the account now exists, so going back would try to reuse a code that is already spent.
+        Text(
+          'Save your recovery codes',
+          style: TextStyle(
+            fontSize: 26,
+            fontWeight: FontWeight.w700,
+            color: c.label,
+            letterSpacing: -0.5,
+          ),
         ),
         const SizedBox(height: 18),
         MindSyncCard(
@@ -768,6 +974,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               return;
             }
             final isDesktop = MediaQuery.of(context).size.width >= 760;
+            widget.store.finishRecoveryCodes();
             widget.store.setAuthStage(
               isDesktop ? AuthFlowStage.authenticated : AuthFlowStage.setupDevice,
             );
@@ -838,21 +1045,12 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               'Approve it on any one of them. Until then this computer cannot send or run commands.',
         ),
         const SizedBox(height: 20),
-        Row(
-          children: [
-            Expanded(
-              child: SecondaryButton(
-                label: 'Use a recovery code',
-                onPressed: () =>
-                    widget.store.setAuthStage(AuthFlowStage.recoveryCode),
-              ),
-            ),
-            const SizedBox(width: 12),
-            TextButton(
-              onPressed: _confirmSignOut,
-              child: Text('Sign out', style: TextStyle(color: c.blue)),
-            ),
-          ],
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: _confirmSignOut,
+            child: Text('Sign out', style: TextStyle(color: c.blue)),
+          ),
         ),
       ],
     );

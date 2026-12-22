@@ -15,16 +15,15 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
-class SignUpResult {
-  const SignUpResult({
-    required this.accountId,
-    required this.codeSent,
+/// What the server returns once a new account's email code is entered: the first session and
+/// the recovery codes. The codes are shown once and never again.
+class SignUpSession {
+  const SignUpSession({
+    required this.token,
     required this.recoveryCodes,
   });
 
-  final String accountId;
-  /// False when the server could not email the first code. The user can ask for another.
-  final bool codeSent;
+  final String token;
   final List<String> recoveryCodes;
 }
 
@@ -79,13 +78,32 @@ class MindSyncApi {
   /// Free hosting puts the server to sleep when idle. Waking it can take about a minute.
   static const Duration _timeout = Duration(seconds: 90);
 
-  Future<SignUpResult> signUp({required String email, required String password}) async {
-    final data = await _post('/v1/auth/signup', {'email': email, 'password': password});
-    return SignUpResult(
-      accountId: data['account_id'] as String? ?? '',
-      codeSent: data['code_sent'] as bool? ?? false,
+  /// Step 1 of sign-up. The server emails a code if the address is new. It answers the same way either
+  /// way, so the app cannot tell whether the address already has an account.
+  Future<void> signUp({required String email, required String password}) async {
+    await _post('/v1/auth/signup', {'email': email, 'password': password});
+  }
+
+  /// Step 2 of sign-up: the password from step 1 and the emailed code. Creates the account and signs in.
+  Future<SignUpSession> verifySignUp({
+    required String email,
+    required String password,
+    required String code,
+  }) async {
+    final data = await _post('/v1/auth/signup/verify', {'email': email, 'password': password, 'code': code});
+    final token = data['token'];
+    if (token is! String || token.isEmpty) {
+      throw ApiException(0, 'The server did not return a session. Try again.');
+    }
+    return SignUpSession(
+      token: token,
       recoveryCodes: (data['recovery_codes'] as List<dynamic>? ?? const []).cast<String>(),
     );
+  }
+
+  /// Emails the sign-up code again. Needs the password from step 1.
+  Future<void> resendSignUpCode({required String email, required String password}) async {
+    await _post('/v1/auth/signup/resend', {'email': email, 'password': password});
   }
 
   /// Checks the password and emails a new 6-digit sign-in code.
@@ -93,9 +111,22 @@ class MindSyncApi {
     await _post('/v1/auth/code/send', {'email': email, 'password': password});
   }
 
+  /// Emails a password reset code if the address has an account. The answer is the same either way.
+  Future<void> requestPasswordReset({required String email}) async {
+    await _post('/v1/auth/password/forgot', {'email': email});
+  }
+
+  /// Sets a new password with the emailed code (or a recovery code). Ends every session of the account.
+  Future<void> resetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    await _post('/v1/auth/password/reset', {'email': email, 'code': code, 'new_password': newPassword});
+  }
+
   /// Signs in with the password and the emailed 6-digit code (or a recovery code). Returns a session token.
-  /// [code] is needed only while the account's email is not yet verified (a new account);
-  /// the server answers 403 when it is needed and nothing was sent.
+  /// Every sign-in needs the code. Without it the server emails one and answers 403, so call again with the code.
   Future<String> signIn({
     required String email,
     required String password,
@@ -187,6 +218,11 @@ class MindSyncApi {
 
   Future<void> signOut(String token) async {
     await _post('/v1/auth/signout', const {}, token: token);
+  }
+
+  /// Ends every session of the account, on every device.
+  Future<void> signOutEverywhere(String token) async {
+    await _post('/v1/auth/signout-all', const {}, token: token);
   }
 
   /// Returns the account behind [token]. Throws [ApiException] with status 401 when it has expired.

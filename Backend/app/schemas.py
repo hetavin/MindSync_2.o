@@ -36,10 +36,41 @@ class SendCodeIn(_Strict):
     password: str = Field(min_length=1, max_length=256)
 
 
+class SignUpVerifyIn(_Strict):
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=1, max_length=256)  # must match the password given to /signup
+    code: str = Field(min_length=1, max_length=32)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class EmailIn(_Strict):
+    email: str = Field(max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
+class ResetPasswordIn(_Strict):
+    email: str = Field(max_length=254)
+    code: str = Field(min_length=1, max_length=32)  # the 6-digit email code, or a recovery code
+    new_password: str = Field(min_length=8, max_length=256)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        return value.strip().lower()
+
+
 class SignInIn(_Strict):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=256)
-    # Needed only while the account's email is not yet verified (the 6-digit code), or to use a recovery code.
+    # Empty on the first request: the server then emails a code. Send the 6-digit code (or a recovery code) to finish.
     code: str = Field(default="", max_length=32)
 
 

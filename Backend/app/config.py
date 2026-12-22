@@ -21,7 +21,7 @@ class Settings:
     daily_run_limit: int = 200         # runs per account per UTC day
     daily_search_limit: int = 100      # web searches per account per UTC day
     approval_ttl_s: float = 300.0      # an approval nobody answers expires (denial)
-    signin_max_failures: int = 5       # failed sign-ins allowed inside the window
+    signin_max_failures: int = 10      # failed attempts (password or code) allowed per email inside the window
     signin_window_s: float = 900.0
     serpapi_key: str | None = None      # SerpAPI key, used by the web.search tool
     code_ttl_s: float = 600.0           # emailed sign-in code lifetime
