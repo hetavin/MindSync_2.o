@@ -38,12 +38,12 @@ class _ChatApi extends MindSyncApi {
       FileRequestStatus(requestId: requestId, status: 'completed', result: const {'ok': true});
 }
 
-DeviceInfo _computer() => DeviceInfo(
+DeviceInfo _computer({bool online = true}) => DeviceInfo(
       id: 'dev-pc',
       name: 'Viper',
       platformLabel: 'Windows 11',
       kind: DeviceKind.windows,
-      online: true,
+      online: online,
       lastSeen: 'now',
       acceptsRemoteCommands: true,
     );
@@ -59,10 +59,10 @@ Map<String, dynamic> _plan(String goal, String tool, Map<String, dynamic> args) 
 
 ChatReply _reply(Map<String, dynamic> json) => ChatReply.fromJson(json);
 
-MindSyncStore _store(_ChatApi api, {bool withComputer = true}) {
+MindSyncStore _store(_ChatApi api, {bool withComputer = true, bool online = true}) {
   final store = MindSyncStore(api: api, fileRequestPollInterval: const Duration(milliseconds: 1));
   store.sessionToken = 'tok';
-  if (withComputer) store.devices.add(_computer());
+  if (withComputer) store.devices.add(_computer(online: online));
   addTearDown(store.dispose);
   return store;
 }
@@ -79,19 +79,12 @@ Future<void> _untilRunDone(MindSyncStore store) => _until(
     );
 
 void main() {
-  test('a search turn shows the user message, then the plan JSON, then the SerpAPI results', () async {
+  test('a search turn shows the user message and the plan JSON only, and calls no SerpAPI', () async {
     final api = _ChatApi(reply: (_) => _reply({
           'nlu': {'available': true, 'intent': 'web_search'},
           'plan': _plan('Search the web for "best laptops"', 'web.search',
               {'query': 'best laptops', 'max_results': 5}),
-          'reply': {
-            'kind': 'results',
-            'text': 'Here is what I found for "best laptops".',
-            'query': 'best laptops',
-            'results': [
-              {'title': 'Laptop guide', 'url': 'https://example.com/a', 'snippet': 'Tips.'},
-            ],
-          },
+          'reply': {'kind': 'plan', 'text': 'Search is not connected to chat yet. Only the plan is shown.'},
         }));
     final store = _store(api);
 
@@ -105,9 +98,10 @@ void main() {
     expect(m[1].planJson, isNotNull);
     expect((jsonDecode(m[1].planJson!) as Map)['plan_version'], '1');
     expect(m[1].planJson, contains('"tool": "web.search"'));
+    expect(m[1].planJson, contains('"status": "display_only"'));
     expect(m[2].role, ChatRole.assistant);
-    expect(m[2].results.single.url, 'https://example.com/a');
-    expect(m[2].query, 'best laptops');
+    expect(m[2].text, 'Search is not connected to chat yet. Only the plan is shown.');
+    expect(m[2].results, isEmpty);
     expect(api.requests, isEmpty);
     expect(store.runs, isEmpty);
     expect(store.chatBusy, isFalse);
@@ -214,9 +208,9 @@ void main() {
 
     await store.sendChat('what time is it');
 
-    expect(store.chatMessages.length, 2);
+    expect(store.chatMessages.length, 3);
     expect(store.chatMessages.last.text, matches(RegExp(r'^It is \d{2}:\d{2} on this device\.$')));
-    expect(store.chatMessages.any((m) => m.planJson != null), isFalse);
+    expect(store.chatMessages[1].planJson, contains('"status": "answered_on_device"'));
   });
 
   test('without the model, open chrome shows the rules plan and still runs it', () async {
@@ -247,7 +241,8 @@ void main() {
 
     expect(store.runs, isEmpty);
     expect(api.requests, isEmpty);
-    expect(store.chatMessages.length, 2);
+    expect(store.chatMessages.length, 3);
+    expect(store.chatMessages[1].planJson, contains('"steps": []'));
     expect(store.chatMessages.last.text, 'The language model is not installed on this server.');
   });
 
@@ -257,6 +252,7 @@ void main() {
 
     await store.sendChat('search for rivers');
 
+    expect(store.chatMessages[1].planJson, contains('"status": "error"'));
     expect(store.chatMessages.last.text, 'The MindSync server is waking up. Wait a minute.');
     expect(store.chatBusy, isFalse);
   });
@@ -270,8 +266,60 @@ void main() {
     expect(store.chatMessages, isEmpty);
 
     await store.sendChat('hello');
-    expect(store.chatMessages.length, 2);
+    expect(store.chatMessages.length, 3);
     store.clearChat();
     expect(store.chatMessages, isEmpty);
+  });
+
+  test('"lock windows laptop" with the model off runs the rules lock and shows its plan', () async {
+    final api = _ChatApi(reply: (_) => _reply({
+          'nlu': {'available': false},
+          'reply': {'kind': 'help', 'text': 'The language model is not installed on this server.'},
+        }));
+    final store = _store(api);
+
+    await store.sendChat('lock windows laptop');
+    await _until(() => api.requests.isNotEmpty);
+    await _untilRunDone(store);
+
+    expect(api.requests.single.payload, {'action': 'lock'});
+    expect(store.chatMessages[1].planJson, contains('"tool": "system.lock"'));
+    expect(store.chatMessages[1].planJson, contains('"status": "started"'));
+  });
+
+  test('a lock on an offline computer shows the reason in the plan and does not run', () async {
+    final api = _ChatApi(reply: (_) => _reply({
+          'nlu': {'available': false},
+          'reply': {'kind': 'help', 'text': 'The language model is not installed on this server.'},
+        }));
+    final store = _store(api, online: false);
+
+    await store.sendChat('lock pc');
+
+    expect(store.runs, isEmpty);
+    expect(api.requests, isEmpty);
+    expect(store.chatMessages[1].planJson, contains('"status": "target_offline"'));
+    expect(store.chatMessages[1].planJson, contains('"target_device": "Viper"'));
+    expect(store.chatMessages.last.text, 'Viper is offline, so it cannot run this now.');
+  });
+
+  test('every reply shows a plan right after the user message, even when nothing can run', () async {
+    final refused = _ChatApi(reply: (_) => _reply({
+          'nlu': {'available': true, 'intent': 'send_message'},
+          'reply': {'kind': 'refused', 'text': 'Sending messages is not available from chat yet.'},
+        }));
+    final refusedStore = _store(refused);
+    await refusedStore.sendChat('send msg to harsh');
+    expect(refusedStore.chatMessages[1].planJson, contains('"status": "not_available"'));
+    expect(refusedStore.chatMessages.last.text, 'Sending messages is not available from chat yet.');
+
+    final asks = _ChatApi(reply: (_) => _reply({
+          'nlu': {'available': true, 'intent': 'open_app'},
+          'reply': {'kind': 'ask', 'text': 'Which app should I open?'},
+        }));
+    final asksStore = _store(asks);
+    await asksStore.sendChat('open');
+    expect(asksStore.chatMessages[1].planJson, contains('"status": "needs_input"'));
+    expect(asksStore.chatMessages.last.text, 'Which app should I open?');
   });
 }

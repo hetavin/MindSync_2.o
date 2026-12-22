@@ -6,8 +6,9 @@ import 'package:mindsync/services/mindsync_api.dart';
 import 'package:mindsync/state/mind_sync_store.dart';
 import 'package:mindsync/theme/mindsync_theme.dart';
 
-class _ReplyApi extends MindSyncApi {
-  _ReplyApi() : super(baseUrl: 'https://example.test');
+/// Answers every message with the plan JSON only. SerpAPI is not called from chat.
+class _PlanOnlyApi extends MindSyncApi {
+  _PlanOnlyApi() : super(baseUrl: 'https://example.test');
 
   final List<String> sent = [];
 
@@ -16,15 +17,14 @@ class _ReplyApi extends MindSyncApi {
     sent.add(text);
     return ChatReply.fromJson({
       'nlu': {'available': true, 'intent': 'get_weather'},
-      'reply': {
-        'kind': 'results',
-        'text': 'Here is what I found for "weather in pune".',
-        'query': 'weather in pune',
-        'results': [
-          {'title': 'Pune weather today', 'url': 'https://example.com/pune', 'snippet': 'Sunny, 31 C.'},
+      'plan': {
+        'plan_version': '1',
+        'goal': 'Search the web for "weather in pune"',
+        'steps': [
+          {'id': 's1', 'tool': 'web.search', 'args': {'query': 'weather in pune', 'max_results': 5}},
         ],
       },
-      'action': null,
+      'reply': {'kind': 'plan', 'text': 'Search is not connected to chat yet. Only the plan is shown.'},
     });
   }
 }
@@ -52,8 +52,8 @@ Widget _app(MindSyncStore store) => MaterialApp(
     );
 
 void main() {
-  testWidgets('the empty chat offers suggestions, and a tap sends one and shows the answer', (tester) async {
-    final api = _ReplyApi();
+  testWidgets('the empty chat offers suggestions, and a tap sends one and shows only its plan JSON', (tester) async {
+    final api = _PlanOnlyApi();
     final store = MindSyncStore(api: api);
     store.sessionToken = 'tok';
     addTearDown(store.dispose);
@@ -67,15 +67,15 @@ void main() {
 
     expect(api.sent, ['Weather in Pune']);
     expect(find.text('What should I do?'), findsNothing);
-    // The user's bubble and the assistant's answer are both in the transcript.
+    // The user's bubble, the plan JSON, and the one-line note. No search results are shown.
     expect(find.text('Weather in Pune'), findsOneWidget);
-    expect(find.text('Here is what I found for "weather in pune".'), findsOneWidget);
-    expect(find.text('Pune weather today'), findsOneWidget);
-    expect(find.text('Sunny, 31 C.'), findsOneWidget);
+    expect(find.text('PLAN'), findsOneWidget);
+    expect(find.textContaining('"tool": "web.search"'), findsOneWidget);
+    expect(find.text('Search is not connected to chat yet. Only the plan is shown.'), findsOneWidget);
   });
 
   testWidgets('typed text is sent from the message box, and New chat clears the transcript', (tester) async {
-    final api = _ReplyApi();
+    final api = _PlanOnlyApi();
     final store = MindSyncStore(api: api);
     store.sessionToken = 'tok';
     addTearDown(store.dispose);
@@ -86,7 +86,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.sent, ['weather in pune']);
-    expect(find.text('Pune weather today'), findsOneWidget);
+    expect(find.textContaining('"tool": "web.search"'), findsOneWidget);
 
     await tester.tap(find.text('New chat'));
     await tester.pumpAndSettle();

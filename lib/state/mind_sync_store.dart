@@ -725,7 +725,7 @@ class MindSyncStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Send one chat message. The server reads it and returns a plan. The chat shows the plan JSON, then the answer.
+  /// Send one chat message. Every command gets a PLAN message: the plan JSON with its status. The answer follows it.
   /// A desktop plan runs through the same path as the command bar, so the policy gate and the Runs list apply.
   Future<void> sendChat(String text) async {
     final message = text.trim();
@@ -739,6 +739,7 @@ class MindSyncStore extends ChangeNotifier {
       final reply = await api.chat(message, token: token);
       chatMessages.addAll(_chatAnswers(message, reply));
     } on ApiException catch (e) {
+      chatMessages.add(_planMessage(_noPlan(message), 'error'));
       chatMessages.add(ChatMessage(role: ChatRole.assistant, text: e.message));
     } finally {
       chatBusy = false;
@@ -746,34 +747,56 @@ class MindSyncStore extends ChangeNotifier {
     }
   }
 
+  /// The plan JSON for display: the plan, plus the status that says what happened to it.
+  ChatMessage _planMessage(Map<String, dynamic> plan, String status) => ChatMessage(
+        role: ChatRole.assistant,
+        text: 'Plan',
+        planJson: prettyPlanJson({...plan, 'status': status}),
+      );
+
+  /// A plan with no steps, for a command that did not become one. Its status says why.
+  Map<String, dynamic> _noPlan(String text, {String? device}) => {
+        'plan_version': '1',
+        'goal': text,
+        'steps': <Map<String, dynamic>>[],
+        if (device != null) 'target_device': device,
+      };
+
   List<ChatMessage> _chatAnswers(String text, ChatReply reply) {
     ChatMessage say(String value, {List<ChatResult> results = const [], String? query}) =>
         ChatMessage(role: ChatRole.assistant, text: value, results: results, query: query);
-    ChatMessage planMessage(Map<String, dynamic> plan) =>
-        ChatMessage(role: ChatRole.assistant, text: 'Plan', planJson: prettyPlanJson(plan));
-
-    final plan = reply.plan;
-    final shownPlan = plan == null ? const <ChatMessage>[] : [planMessage(plan)];
 
     switch (reply.kind) {
-      case 'results':
-        return [...shownPlan, say(reply.text, results: reply.results, query: reply.query)];
+      case 'plan':
+        // SerpAPI is not connected to chat: the chat shows the command's plan JSON only.
+        return [
+          _planMessage(reply.plan ?? _noPlan(text), 'display_only'),
+          say(reply.text),
+        ];
       case 'local_time':
         final now = DateTime.now();
         final hh = now.hour.toString().padLeft(2, '0');
         final mm = now.minute.toString().padLeft(2, '0');
-        return [say('It is $hh:$mm on this device.')];
+        return [
+          _planMessage(_noPlan(text), 'answered_on_device'),
+          say('It is $hh:$mm on this device.'),
+        ];
       case 'desktop':
-        return [...shownPlan, say(_runChatPlan(reply.text, plan))];
+        final run = _runChatPlan(reply.text, reply.plan);
+        return [_planMessage(reply.plan ?? _noPlan(text), run.status), say(run.text)];
       case 'help':
-        // Without the model on the server, the command bar's rules can still open an app or lock the PC.
+        // Without the model on the server, the command bar's rules can still read an app or lock command.
         if (!reply.nluAvailable) {
-          final fallback = _chatRulesFallback(text);
-          if (fallback != null) return [planMessage(fallback.plan), say(fallback.text)];
+          final fallback = _chatRulesFallback(text, reply.text);
+          return [_planMessage(fallback.plan, fallback.status), say(fallback.text)];
         }
-        return [say(reply.text)];
+        return [_planMessage(_noPlan(text), 'not_understood'), say(reply.text)];
+      case 'refused':
+        return [_planMessage(_noPlan(text), 'not_available'), say(reply.text)];
+      case 'ask':
+        return [_planMessage(_noPlan(text), 'needs_input'), say(reply.text)];
       default:
-        return [say(reply.text)];
+        return [_planMessage(_noPlan(text), 'not_run'), say(reply.text)];
     }
   }
 
@@ -800,11 +823,11 @@ class MindSyncStore extends ChangeNotifier {
     return (goal: goal, tool: tool, args: checked);
   }
 
-  String _runChatPlan(String replyText, Map<String, dynamic>? plan) {
+  ({String status, String text}) _runChatPlan(String replyText, Map<String, dynamic>? plan) {
     final step = _checkChatPlan(plan);
-    if (step == null) return 'That action is not available from chat.';
+    if (step == null) return (status: 'not_available_in_chat', text: 'That action is not available from chat.');
     final target = selectedTargetDevice;
-    if (target == null) return 'Pick a computer in Devices first, then ask again.';
+    if (target == null) return (status: 'needs_device', text: 'Pick a computer in Devices first, then ask again.');
     final runnable = ExecutionPlan(
       goal: step.goal,
       targetDeviceId: target.id,
@@ -819,28 +842,58 @@ class MindSyncStore extends ChangeNotifier {
         understoodAs: 'Chat · ${step.goal}',
       ));
     } on StateError catch (e) {
-      return e.message;
+      return (status: 'failed', text: e.message);
     }
-    return '$replyText It runs on ${target.name}. You can follow it in Runs.';
+    return (status: 'started', text: '$replyText It runs on ${target.name}. You can follow it in Runs.');
   }
 
-  /// The command bar's rules, used only for a plan made of the same two safe actions.
-  ({Map<String, dynamic> plan, String text})? _chatRulesFallback(String text) {
+  /// The command bar's rules, for a request the server could not read because the model is not installed.
+  /// Always returns a plan and a status. A plan runs only when it is made of the same two safe actions.
+  ({Map<String, dynamic> plan, String status, String text}) _chatRulesFallback(String text, String serverText) {
     final nlu = evaluateCommand(text);
     final plan = nlu.plan;
-    if (nlu.kind != NluOutcomeKind.readyPlan || plan == null) return null;
-    if (!plan.steps.every((s) => _chatTools.contains(s.tool))) return null;
-    final json = planToJson(plan);
-    try {
-      startPlanRun(nlu);
-    } on StateError catch (e) {
-      return (plan: json, text: e.message);
+    if (plan != null && nlu.kind == NluOutcomeKind.readyPlan) {
+      final json = planToJson(plan);
+      if (!plan.steps.every((s) => _chatTools.contains(s.tool))) {
+        return (plan: json, status: 'not_available_in_chat', text: 'That action is not available from chat.');
+      }
+      try {
+        startPlanRun(nlu);
+      } on StateError catch (e) {
+        return (plan: json, status: 'failed', text: e.message);
+      }
+      return (
+        plan: json,
+        status: 'started',
+        text: 'Done with the built-in rules: ${nlu.understoodAs ?? plan.goal}. '
+            'The language model is not on this server.',
+      );
     }
-    return (
-      plan: json,
-      text: 'Done with the built-in rules: ${nlu.understoodAs ?? plan.goal}. '
-          'The language model is not on this server.',
-    );
+    if (plan != null && nlu.kind == NluOutcomeKind.needsReviewBeforeSending) {
+      return (
+        plan: planToJson(plan),
+        status: 'needs_review',
+        text: 'This needs your review before it runs, so chat will not run it.',
+      );
+    }
+    final device = nlu.targetDevice?.name;
+    switch (nlu.kind) {
+      case NluOutcomeKind.targetOffline:
+        final name = device ?? 'That computer';
+        return (
+          plan: _noPlan(text, device: name),
+          status: 'target_offline',
+          text: '$name is offline, so it cannot run this now.',
+        );
+      case NluOutcomeKind.needsDeviceChoice:
+        return (
+          plan: _noPlan(text),
+          status: 'needs_device_choice',
+          text: 'Pick a computer in Devices first, then ask again.',
+        );
+      default:
+        return (plan: _noPlan(text), status: 'not_understood', text: serverText);
+    }
   }
 
   /// Launch an ExecutionPlan through the real Dart ExecutionEngine DAG scheduler.
