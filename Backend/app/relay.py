@@ -39,6 +39,16 @@ class Relay:
         if entry is not None and entry[1] is socket:
             del self._sockets[device_id]
 
+    async def drop(self, device_id: str) -> None:
+        """Closes the device's connection, if it has one. Used when the device is removed."""
+        entry = self._sockets.pop(device_id, None)
+        if entry is None:
+            return
+        try:
+            await entry[1].close(code=4403)
+        except Exception:
+            pass  # the connection was already gone; the device is out of the list either way
+
     def deliver(self, device_id: str, message: dict) -> None:
         """Hands a reply to the request waiting for it. Replies from any other device are ignored."""
         entry = self._waiting.get(str(message.get("id", "")))

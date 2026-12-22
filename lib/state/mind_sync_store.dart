@@ -39,6 +39,7 @@ class MindSyncStore extends ChangeNotifier {
               wholeComputer: () => shareWholeComputer,
             ),
             onDevices: applyDeviceSnapshot,
+            onRefused: _checkSessionAfterRefusal,
           )
         : null;
   }
@@ -316,10 +317,8 @@ class MindSyncStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Ends the session on the server and returns to the welcome screen.
-  Future<void> signOut() async {
-    final token = sessionToken;
-    // The screen changes first, so a slow or failed server call never keeps the user signed in.
+  /// Clears the signed-in state and shows the welcome screen. [notice] says why, when that needs saying.
+  void _showWelcome({String? notice}) {
     sessionToken = null;
     _remoteAgent?.stop();
     devices.clear();
@@ -329,9 +328,38 @@ class MindSyncStore extends ChangeNotifier {
     _pendingPassword = '';
     _signingUp = false;
     recoveryCode = '';
-    authNotice = null;
+    authNotice = notice;
     authStage = AuthFlowStage.welcome;
     notifyListeners();
+  }
+
+  /// The server no longer accepts this session: it was signed out or removed, or this device was removed.
+  /// The saved session is cleared as well, so the next start does not try it again.
+  void _sessionEnded() {
+    if (sessionToken == null) return;
+    _showWelcome(notice: 'Your session ended. Sign in again.');
+    unawaited(_clearSavedSession());
+  }
+
+  /// The live connection was refused. That happens once this device's login or device has been removed,
+  /// so ask the server whether the login still works, and end the session if it does not.
+  Future<void> _checkSessionAfterRefusal() async {
+    final token = sessionToken;
+    if (token == null) return;
+    try {
+      await api.me(token);
+    } on ApiException catch (e) {
+      if (e.statusCode == 401 && sessionToken == token) _sessionEnded();
+    } catch (_) {
+      // No answer from the server: keep the session. The next connection attempt asks again.
+    }
+  }
+
+  /// Ends the session on the server and returns to the welcome screen.
+  Future<void> signOut() async {
+    final token = sessionToken;
+    // The screen changes first, so a slow or failed server call never keeps the user signed in.
+    _showWelcome();
 
     if (token != null) {
       try {
@@ -836,6 +864,12 @@ class MindSyncStore extends ChangeNotifier {
   Future<void> _removeOnServer(String token, String deviceId) async {
     try {
       await api.removeDevice(token: token, deviceId: deviceId);
+      if (deviceId == thisDeviceId && sessionToken == token) {
+        // This device removed itself, which ended its own login. Sign out here and do not register again.
+        _showWelcome(notice: 'This device was removed from your account. Sign in again to use MindSync here.');
+        unawaited(_clearSavedSession());
+        return;
+      }
     } catch (_) {
       // Bring back what the server still has, so the list matches it.
     }
@@ -928,6 +962,11 @@ class MindSyncStore extends ChangeNotifier {
       // Every device keeps its connection open: the server shows it online and pushes device changes.
       _remoteAgent?.start(token, myId);
     } on ApiException catch (e) {
+      if (e.statusCode == 401) {
+        // The server no longer accepts this login: it was signed out or removed.
+        _sessionEnded();
+        return;
+      }
       devicesNotice = 'Could not load your devices: ${e.message}';
     } catch (_) {
       devicesNotice = 'Could not load your devices. Check your internet connection.';

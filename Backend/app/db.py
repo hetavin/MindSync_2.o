@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash  TEXT PRIMARY KEY,
     account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    device_id   TEXT,
     created_at  REAL NOT NULL,
     expires_at  REAL NOT NULL
 );
@@ -152,6 +153,11 @@ CREATE TABLE IF NOT EXISTS pending_signups (
 );
 """
 
+# Columns and indexes added after the first release. A new database gets them from SCHEMA above; these bring
+# an existing database up to date. They run at every start, so they must be safe to repeat.
+ADDED_COLUMNS = (("sessions", "device_id", "TEXT"),)
+ADDED_INDEXES = ("CREATE INDEX IF NOT EXISTS ix_sessions_device ON sessions (device_id)",)
+
 _SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
 
@@ -229,10 +235,20 @@ class Database:
                 self._use_schema(conn)
                 for statement in _postgres_statements(SCHEMA):
                     conn.execute(statement)
+                for table, column, kind in ADDED_COLUMNS:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {kind}")
+                for statement in ADDED_INDEXES:
+                    conn.execute(statement)
             return
         conn = _sqlite_connect(self.path)
         try:
             conn.executescript(SCHEMA)
+            for table, column, kind in ADDED_COLUMNS:
+                present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if column not in present:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            for statement in ADDED_INDEXES:
+                conn.execute(statement)
             conn.commit()
         finally:
             conn.close()

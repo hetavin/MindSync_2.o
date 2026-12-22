@@ -7,13 +7,16 @@ import 'remote_files.dart';
 /// Keeps this computer connected to the MindSync server, so phones on the same account
 /// can browse its shared folders from anywhere. It only answers requests; it never starts one.
 class RemoteAgent {
-  RemoteAgent({required this.baseUrl, required this.files, this.onDevices});
+  RemoteAgent({required this.baseUrl, required this.files, this.onDevices, this.onRefused});
 
   final String baseUrl;
   final RemoteFiles files;
 
   /// Called with the account's device list each time the server pushes one.
   final void Function(List<dynamic> devices)? onDevices;
+
+  /// Called when a connection attempt fails. The server refuses it once this device's login or device was removed.
+  final Future<void> Function()? onRefused;
 
   WebSocket? _socket;
   Timer? _retry;
@@ -71,6 +74,7 @@ class RemoteAgent {
       );
     } catch (_) {
       _lost();
+      unawaited(onRefused?.call());
     }
   }
 

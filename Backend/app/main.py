@@ -674,7 +674,8 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
         }
 
     @app.post("/v1/devices", status_code=201)
-    async def add_device(body: DeviceIn, acc: Account = Depends(current_account)):
+    async def add_device(body: DeviceIn, acc: Account = Depends(current_account),
+                         authorization: str | None = Header(default=None)):
         # The first device of an account is trusted. Later devices wait for an existing device to approve them.
         status = "pending" if store.active_device_count(acc.id) > 0 else "active"
         device = {
@@ -682,6 +683,8 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
             "roles": list(body.roles), "public_key": body.public_key, "status": status, "created_at": time.time(),
         }
         store.device_insert(device)
+        # This login now belongs to the new device: removing the device ends this login too.
+        store.bind_session_device(security.sha256_hex(authorization[len("Bearer "):].strip()), device["id"])
         await push_devices(acc.id)
         return device_view(store.device(acc.id, device["id"]))
 
@@ -756,6 +759,7 @@ def create_app(settings: Settings | None = None, registry: ToolRegistry | None =
     async def remove_device(device_id: str, acc: Account = Depends(current_account)):
         if not store.device_delete(acc.id, device_id):
             raise NotFound("device not found")
+        await relay.drop(device_id)
         await push_devices(acc.id)
         return Response(status_code=204)
 

@@ -151,6 +151,80 @@ void main() {
     expect(store.devicesNotice, isNull);
   });
 
+  test('a rejected session signs the device out instead of keeping the old list', () async {
+    SharedPreferences.setMockInitialValues({
+      'mindsync.session_token': 'tok-1',
+      'mindsync.session_email': 'a@example.com',
+    });
+    final store = MindSyncStore(
+      api: MindSyncApi(
+        baseUrl: 'https://example.test',
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/me') {
+            return http.Response('{"email":"a@example.com"}', 200);
+          }
+          if (request.url.path == '/v1/devices') {
+            return http.Response('{"detail":"session expired or invalid"}', 401);
+          }
+          return http.Response('{}', 404);
+        }),
+      ),
+    );
+
+    await store.restoreSession();
+
+    expect(store.sessionToken, isNull);
+    expect(store.authStage, AuthFlowStage.welcome);
+    expect(store.authNotice, 'Your session ended. Sign in again.');
+    expect(store.devices, isEmpty);
+  });
+
+  test('removing this device signs it out and does not register it again', () async {
+    SharedPreferences.setMockInitialValues({
+      'mindsync.session_token': 'tok-1',
+      'mindsync.session_email': 'a@example.com',
+      'mindsync.device_id': 'dev-1',
+    });
+    var registered = false;
+    final store = MindSyncStore(
+      api: MindSyncApi(
+        baseUrl: 'https://example.test',
+        client: MockClient((request) async {
+          if (request.url.path == '/v1/me') {
+            return http.Response('{"email":"a@example.com"}', 200);
+          }
+          if (request.url.path == '/v1/devices' && request.method == 'GET') {
+            return http.Response(jsonEncode([
+              {
+                'device_id': 'dev-1', 'name': 'This PC', 'platform': 'windows', 'roles': ['controller', 'target'],
+                'status': 'active', 'approved_by': null, 'online': true, 'created_at': '2026-12-21T00:00:00+00:00',
+              },
+            ]), 200);
+          }
+          if (request.url.path == '/v1/devices/dev-1' && request.method == 'DELETE') {
+            return http.Response('', 204);
+          }
+          if (request.url.path == '/v1/devices' && request.method == 'POST') {
+            registered = true;
+            return http.Response('{}', 201);
+          }
+          return http.Response('{}', 404);
+        }),
+      ),
+    );
+
+    await store.restoreSession();
+    expect(store.thisDeviceId, 'dev-1');
+
+    store.removeDevice('dev-1');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(store.sessionToken, isNull);
+    expect(store.authStage, AuthFlowStage.welcome);
+    expect(store.authNotice, contains('This device was removed from your account'));
+    expect(registered, isFalse);
+  });
+
   test('a failed device list sets a notice the screens can show', () async {
     SharedPreferences.setMockInitialValues({
       'mindsync.session_token': 'tok-1',

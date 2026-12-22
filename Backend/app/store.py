@@ -99,6 +99,12 @@ class Store:
             c.execute("INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
                       (token_hash, account_id, now, expires_at))
 
+    def bind_session_device(self, token_hash: str, device_id: str) -> None:
+        """Links a login to the device that registered with it, so removing that device ends the login."""
+        with self.tx() as c:
+            c.execute("UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id IS NULL",
+                      (device_id, token_hash))
+
     def session(self, token_hash: str) -> dict | None:
         with self.tx() as c:
             row = c.execute("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)).fetchone()
@@ -425,9 +431,13 @@ class Store:
                       (status, approved_by, device_id, account_id))
 
     def device_delete(self, account_id: str, device_id: str) -> bool:
+        """Removes the device and ends every login that was registered with it."""
         with self.tx() as c:
             cur = c.execute("DELETE FROM devices WHERE id = ? AND account_id = ?", (device_id, account_id))
-            return cur.rowcount > 0
+            removed = cur.rowcount > 0
+            if removed:
+                c.execute("DELETE FROM sessions WHERE device_id = ? AND account_id = ?", (device_id, account_id))
+            return removed
 
     def active_device_count(self, account_id: str) -> int:
         with self.tx() as c:
