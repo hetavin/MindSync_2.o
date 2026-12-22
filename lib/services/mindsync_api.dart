@@ -220,6 +220,12 @@ class MindSyncApi {
     await _post('/v1/auth/signout', const {}, token: token);
   }
 
+  /// Replaces every recovery code with new ones. Needs the password. Returns the new codes, shown once.
+  Future<List<String>> regenerateRecoveryCodes({required String token, required String password}) async {
+    final data = await _post('/v1/auth/recovery-codes', {'password': password}, token: token);
+    return (data['recovery_codes'] as List<dynamic>? ?? const []).cast<String>();
+  }
+
   /// Ends every session of the account, on every device.
   Future<void> signOutEverywhere(String token) async {
     await _post('/v1/auth/signout-all', const {}, token: token);

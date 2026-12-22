@@ -73,6 +73,9 @@ class MindSyncStore extends ChangeNotifier {
   bool _signingUp = false;
   /// The address a password reset was requested for.
   String _resetEmail = '';
+  /// HTTP status of the last sign-up code call that failed (0 when the server was not reached).
+  /// The sign-up screens use it to send the user back to the right step.
+  int lastAuthStatus = 0;
 
   static const _tokenKey = 'mindsync.session_token';
   /// The id the server gave this install. Kept so the install is not registered twice.
@@ -152,6 +155,7 @@ class MindSyncStore extends ChangeNotifier {
   /// Step 2 of sign-up: the emailed code creates the account and signs in.
   /// Returns an error message to show, or null. On success [recoveryCode] holds the codes to show once.
   Future<String?> verifySignUpCode(String code) async {
+    lastAuthStatus = 0;
     try {
       final session = await api.verifySignUp(email: userEmail, password: _pendingPassword, code: code);
       recoveryCode = session.recoveryCodes.join('\n');
@@ -159,6 +163,13 @@ class MindSyncStore extends ChangeNotifier {
       await _adoptSession(session.token);
       return null;
     } on ApiException catch (e) {
+      lastAuthStatus = e.statusCode;
+      if (e.statusCode == 0) {
+        // The answer was lost, so the account may have been created with this code and its
+        // recovery codes never reached the app. Signing in still works; new codes can be made.
+        return 'The connection dropped before the answer arrived. If your account was created, sign in with your '
+            'password and the emailed code. You can then make new recovery codes in Settings.';
+      }
       return e.message;
     } catch (_) {
       return 'Could not reach the MindSync server. Check your internet connection.';
@@ -186,6 +197,7 @@ class MindSyncStore extends ChangeNotifier {
   /// Emails a new code on the code step, for the sign-up or the sign-in in progress.
   /// Returns an error message, or null.
   Future<String?> resendCode() async {
+    lastAuthStatus = 0;
     try {
       if (_signingUp) {
         await api.resendSignUpCode(email: userEmail, password: _pendingPassword);
@@ -194,6 +206,7 @@ class MindSyncStore extends ChangeNotifier {
       }
       return null;
     } on ApiException catch (e) {
+      lastAuthStatus = e.statusCode;
       return e.message;
     } catch (_) {
       return 'Could not reach the MindSync server. Check your internet connection.';
@@ -245,6 +258,23 @@ class MindSyncStore extends ChangeNotifier {
   void finishRecoveryCodes() {
     recoveryCode = '';
     notifyListeners();
+  }
+
+  /// Replaces the recovery codes of the signed-in account. Needs the password. Returns an error message, or null;
+  /// on success [recoveryCode] holds the new codes until [finishRecoveryCodes] is called.
+  Future<String?> regenerateRecoveryCodes(String password) async {
+    final token = sessionToken;
+    if (token == null) return 'Sign in again to make new recovery codes.';
+    try {
+      final codes = await api.regenerateRecoveryCodes(token: token, password: password);
+      recoveryCode = codes.join('\n');
+      notifyListeners();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the MindSync server. Check your internet connection.';
+    }
   }
 
   /// Keeps a new session: saves it, loads the devices and starts the live connection.
