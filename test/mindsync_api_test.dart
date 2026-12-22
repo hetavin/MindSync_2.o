@@ -56,8 +56,8 @@ void main() {
   test('an email that is not verified yet is answered with 403, so the app asks for the code', () async {
     final api = apiWith((_) => http.Response('{"detail":"this email is not verified yet"}', 403));
 
-    expect(
-      () => api.signIn(email: 'a@example.com', password: 'pw-long-enough'),
+    await expectLater(
+      api.signIn(email: 'a@example.com', password: 'pw-long-enough'),
       throwsA(isA<ApiException>().having((e) => e.statusCode, 'status', 403)),
     );
   });
@@ -65,8 +65,8 @@ void main() {
   test('a rejected code shows the server message', () async {
     final api = apiWith((_) => http.Response('{"detail":"invalid code"}', 401));
 
-    expect(
-      () => api.signIn(email: 'a@example.com', password: 'pw', code: '000000'),
+    await expectLater(
+      api.signIn(email: 'a@example.com', password: 'pw', code: '000000'),
       throwsA(isA<ApiException>()
           .having((e) => e.statusCode, 'status', 401)
           .having((e) => e.message, 'message', 'invalid code')),
@@ -76,8 +76,8 @@ void main() {
   test('a rate limit shows the server message', () async {
     final api = apiWith((_) => http.Response('{"detail":"too many failed attempts; try again later"}', 429));
 
-    expect(
-      () => api.resetPassword(email: 'a@example.com', code: '123456', newPassword: 'a brand new passphrase'),
+    await expectLater(
+      api.resetPassword(email: 'a@example.com', code: '123456', newPassword: 'a brand new passphrase'),
       throwsA(isA<ApiException>()
           .having((e) => e.statusCode, 'status', 429)
           .having((e) => e.message, 'message', 'too many failed attempts; try again later')),
@@ -101,11 +101,43 @@ void main() {
   test('a wrong password for regenerating recovery codes shows the server message', () async {
     final api = apiWith((_) => http.Response('{"detail":"invalid password"}', 401));
 
-    expect(
-      () => api.regenerateRecoveryCodes(token: 'tok-1', password: 'nope'),
+    await expectLater(
+      api.regenerateRecoveryCodes(token: 'tok-1', password: 'nope'),
       throwsA(isA<ApiException>()
           .having((e) => e.statusCode, 'status', 401)
           .having((e) => e.message, 'message', 'invalid password')),
+    );
+  });
+
+  test('a 401 with no message says the email or password is wrong, not the code', () async {
+    final api = apiWith((_) => http.Response('', 401));
+
+    await expectLater(
+      api.signIn(email: 'a@example.com', password: 'pw-long-enough', code: '000000'),
+      throwsA(isA<ApiException>().having((e) => e.message, 'message', 'That email or password is not right.')),
+    );
+  });
+
+  test('a 409 with no message says the sign-up did not start and points to sign-in', () async {
+    final api = apiWith((_) => http.Response('', 409));
+
+    await expectLater(
+      api.signUp(email: 'a@example.com', password: 'correct horse battery'),
+      throwsA(isA<ApiException>()
+          .having((e) => e.statusCode, 'status', 409)
+          .having((e) => e.message, 'message',
+              'We could not start this sign-up. Sign in instead if you already have an account.')),
+    );
+  });
+
+  test('a 404 with no message is a plain server error, not the sign-up text', () async {
+    final api = apiWith((_) => http.Response('', 404));
+
+    await expectLater(
+      api.signUp(email: 'a@example.com', password: 'correct horse battery'),
+      throwsA(isA<ApiException>()
+          .having((e) => e.statusCode, 'status', 404)
+          .having((e) => e.message, 'message', 'Something went wrong on the server (error 404).')),
     );
   });
 
@@ -115,8 +147,8 @@ void main() {
       client: MockClient((_) async => throw http.ClientException('no route to host')),
     );
 
-    expect(
-      () => api.signOut('tok-1'),
+    await expectLater(
+      api.signOut('tok-1'),
       throwsA(isA<ApiException>()
           .having((e) => e.statusCode, 'status', 0)
           .having((e) => e.message, 'message', contains('Could not reach'))),

@@ -4,7 +4,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../services/app_update.dart';
 
-/// A failure the user can read. [statusCode] is 0 when the server was not reached.
+/// A failure the user can read. [statusCode] is 0 when no usable answer came back: a timeout, a dropped
+/// connection, or a reply that could not be read.
 class ApiException implements Exception {
   ApiException(this.statusCode, this.message);
 
@@ -125,8 +126,9 @@ class MindSyncApi {
     await _post('/v1/auth/password/reset', {'email': email, 'code': code, 'new_password': newPassword});
   }
 
-  /// Signs in with the password and the emailed 6-digit code (or a recovery code). Returns a session token.
-  /// Every sign-in needs the code. Without it the server emails one and answers 403, so call again with the code.
+  /// Signs in with the password. A verified email signs in with the password alone. An email that is not
+  /// verified yet gets a 403 and a 6-digit code by email; call again with the password and that code to finish.
+  /// Recovery codes are not accepted for sign-in. Returns a session token.
   Future<String> signIn({
     required String email,
     required String password,
@@ -300,9 +302,9 @@ class MindSyncApi {
     if (detail is String && detail.isNotEmpty) return detail;
     switch (status) {
       case 401:
-        return 'That email, password or code is not right.';
+        return 'That email or password is not right.';
       case 409:
-        return 'An account with this email already exists.';
+        return 'We could not start this sign-up. Sign in instead if you already have an account.';
       case 422:
         return 'Check the details you entered.';
       case 429:

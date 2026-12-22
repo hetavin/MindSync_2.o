@@ -74,25 +74,20 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
 
   bool _isValidEmail(String value) => _emailPattern.hasMatch(value);
 
-  /// The server says the sign-up is over: show why, then go to the step that fits.
-  /// Returns false when the sign-up is still going, so the caller shows its normal error.
-  bool _showSignUpEnded(String message) {
+  /// The sign-up code step got a 404 or a 409. A 409 means the account already exists and the password was
+  /// right. The server answers 401, not 404, when no sign-up is waiting, so that case gets the normal error
+  /// rather than this popup. One neutral popup covers the 404 and 409 answers, and closing it opens the
+  /// sign-in form. Returns false for any other answer, so the caller shows its normal error.
+  bool _showSignUpEnded() {
     if (!_isSignUpPath) return false;
-    switch (widget.store.lastAuthStatus) {
-      case 404:
-        // Nothing is waiting for this email: start the sign-up again.
-        _showError('Start again', message,
-            onClosed: () => widget.store.setAuthStage(AuthFlowStage.createAccount));
-        return true;
-      case 409:
-        // The account was already created (an earlier answer was lost): sign in instead.
-        _isSignUpPath = false;
-        _showError('Account already created', message,
-            onClosed: () => _openForm(AuthFlowStage.signIn, signUp: false));
-        return true;
-      default:
-        return false;
-    }
+    final status = widget.store.lastAuthStatus;
+    if (status != 404 && status != 409) return false;
+    _showError(
+      'Sign in instead',
+      'If you already have an account, sign in with your password.',
+      onClosed: () => _openForm(AuthFlowStage.signIn, signUp: false),
+    );
+    return true;
   }
 
   void _confirmSignOut() {
@@ -279,7 +274,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
       children: [
         BackHeader(
           backLabel: 'Back',
-          onBack: () => _openForm(AuthFlowStage.welcome, signUp: false),
+          // While a request runs, Back does nothing. (A null onBack would close the whole flow.)
+          onBack: _busy ? () {} : () => _openForm(AuthFlowStage.welcome, signUp: false),
         ),
         const SizedBox(height: 8),
         const MindSyncLogoBadge(size: 24, fontSize: 15),
@@ -344,6 +340,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     );
                     return;
                   }
+                  final startedOn = widget.store.authStage;
                   setState(() => _busy = true);
                   final error = await widget.store.beginSignUp(
                     email: email,
@@ -355,6 +352,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     _showError('Could not create account', error);
                     return;
                   }
+                  // Only move on if the flow is still on the step that made the request.
+                  if (widget.store.authStage != startedOn) return;
                   _isSignUpPath = true;
                   widget.store.setAuthStage(AuthFlowStage.secondStepCode);
                 },
@@ -367,9 +366,11 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         const SizedBox(height: 16),
         Center(
           child: TextButton(
-            onPressed: () {
-              _openForm(AuthFlowStage.signIn, signUp: false);
-            },
+            onPressed: _busy
+                ? null
+                : () {
+                    _openForm(AuthFlowStage.signIn, signUp: false);
+                  },
             child: Text(
               'Already have an account? Sign in',
               style: TextStyle(color: c.blue, fontWeight: FontWeight.w500),
@@ -444,6 +445,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               return;
             }
                   final desktop = MediaQuery.of(context).size.width >= 760;
+                  final startedOn = widget.store.authStage;
                   setState(() => _busy = true);
                   final error = await widget.store.beginSignIn(
                     email: email,
@@ -455,6 +457,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     _showError('Could not sign in', error);
                     return;
                   }
+                  // Only move on if the flow is still on the step that made the request.
+                  if (widget.store.authStage != startedOn) return;
                   _isSignUpPath = false;
                   if (widget.store.sessionToken != null) {
                     // A verified email signs in with the password alone. Same next step as after a code.
@@ -484,10 +488,12 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
           const SizedBox(height: 14),
         Center(
           child: TextButton(
-            onPressed: () {
-              _isSignUpPath = false;
-              widget.store.setAuthStage(AuthFlowStage.passwordResetRequest);
-            },
+            onPressed: _busy
+                ? null
+                : () {
+                    _isSignUpPath = false;
+                    widget.store.setAuthStage(AuthFlowStage.passwordResetRequest);
+                  },
             child: Text(
               'Forgot password?',
               style: TextStyle(color: c.blue, fontWeight: FontWeight.w500),
@@ -496,9 +502,11 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         ),
         Center(
           child: TextButton(
-            onPressed: () {
-              _openForm(AuthFlowStage.createAccount, signUp: true);
-            },
+            onPressed: _busy
+                ? null
+                : () {
+                    _openForm(AuthFlowStage.createAccount, signUp: true);
+                  },
             child: Text(
               'New here? Create an account',
               style: TextStyle(color: c.blue, fontWeight: FontWeight.w500),
@@ -518,11 +526,14 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
           backLabel: 'Back',
           title: _isSignUpPath ? 'Enter your code' : 'Verify your email',
           subtitle: _isSignUpPath
-              ? 'If ${widget.store.userEmail} is a new address, we emailed a 6-digit code to it.'
+              ? 'Enter the 6-digit code emailed to ${widget.store.userEmail}. Your account is created once the code is correct. If it does not arrive, tap Resend code.'
               : 'Your email is not verified yet. We emailed a 6-digit code to ${widget.store.userEmail}. Enter it to finish signing in.',
-          onBack: () => _leaveCodeStep(
-            _isSignUpPath ? AuthFlowStage.createAccount : AuthFlowStage.signIn,
-          ),
+          // While a request runs, Back does nothing.
+          onBack: _busy
+              ? () {}
+              : () => _leaveCodeStep(
+                    _isSignUpPath ? AuthFlowStage.createAccount : AuthFlowStage.signIn,
+                  ),
         ),
         const SizedBox(height: 20),
         Row(
@@ -570,9 +581,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               ? null
               : () async {
                   void clearCode() {
-                    for (final ctrl in _otpCtrls) {
-                      ctrl.clear();
-                    }
+                    _clearCodeBoxes();
                     _otpFocusNodes.first.requestFocus();
                   }
 
@@ -587,6 +596,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   }
 
                   final desktop = MediaQuery.of(context).size.width >= 760;
+                  final startedOn = widget.store.authStage;
                   setState(() => _busy = true);
                   final error = _isSignUpPath
                       ? await widget.store.verifySignUpCode(code)
@@ -594,11 +604,19 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   if (!mounted) return;
                   setState(() => _busy = false);
                   if (error != null) {
-                    if (!_showSignUpEnded(error)) {
-                      _showError('Code not accepted', error, onClosed: clearCode);
+                    if (!_showSignUpEnded()) {
+                      if (widget.store.lastAuthStatus == 0) {
+                        // No usable answer: the code may still have worked, so the typed code stays.
+                        _showError('Connection problem', error);
+                      } else {
+                        _showError('Code not accepted', error, onClosed: clearCode);
+                      }
                     }
                     return;
                   }
+                  _clearCodeBoxes();
+                  // Only move on if the flow is still on the step that made the request.
+                  if (widget.store.authStage != startedOn) return;
                   // Sign-up: show the recovery codes first. Sign-in on a computer goes
                   // straight in. Sign-in on a phone still runs its setup step.
                   widget.store.setAuthStage(
@@ -622,7 +640,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     if (!mounted) return;
                     setState(() => _busy = false);
                     if (error != null) {
-                      if (!_showSignUpEnded(error)) {
+                      if (!_showSignUpEnded()) {
                         _showError('Could not send the code', error);
                       }
                     } else {
@@ -653,18 +671,27 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
   }
 
   /// Opens another form. The typed email and passwords do not carry over: a password typed for
-  /// sign-up must not appear on the sign-in form, and the other way round.
+  /// sign-up must not appear on the sign-in form, and the other way round. The code boxes are emptied too.
   void _openForm(AuthFlowStage stage, {required bool signUp}) {
     _isSignUpPath = signUp;
     _passwordCtrl.clear();
     _passwordConfirmCtrl.clear();
+    _clearCodeBoxes();
     widget.store.dropPendingPassword();
     widget.store.setAuthStage(stage);
   }
 
-  /// Leaves the code step for its form. The text typed there stays, but the password kept
+  /// Empties the six code boxes.
+  void _clearCodeBoxes() {
+    for (final ctrl in _otpCtrls) {
+      ctrl.clear();
+    }
+  }
+
+  /// Leaves the code step for its form. The code boxes are emptied, and the password kept
   /// for the request is forgotten.
   void _leaveCodeStep(AuthFlowStage stage) {
+    _clearCodeBoxes();
     widget.store.dropPendingPassword();
     widget.store.setAuthStage(stage);
   }
@@ -709,7 +736,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
       children: [
         BackHeader(
           backLabel: 'Back',
-          onBack: () => widget.store.setAuthStage(AuthFlowStage.signIn),
+          onBack: _busy ? () {} : () => widget.store.setAuthStage(AuthFlowStage.signIn),
         ),
         const SizedBox(height: 8),
         Text(
@@ -746,6 +773,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     );
                     return;
                   }
+                  final startedOn = widget.store.authStage;
                   setState(() => _busy = true);
                   final error = await widget.store.requestPasswordReset(email);
                   if (!mounted) return;
@@ -754,6 +782,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     _showError('Could not send the code', error);
                     return;
                   }
+                  if (widget.store.authStage != startedOn) return;
                   widget.store.setAuthStage(AuthFlowStage.passwordResetCode);
                 },
         ),
@@ -768,7 +797,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
       children: [
         BackHeader(
           backLabel: 'Back',
-          onBack: () => widget.store.setAuthStage(AuthFlowStage.passwordResetRequest),
+          onBack: _busy ? () {} : () => widget.store.setAuthStage(AuthFlowStage.passwordResetRequest),
         ),
         const SizedBox(height: 8),
         Text(
@@ -782,7 +811,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         ),
         const SizedBox(height: 4),
         Text(
-          'Type the 6-digit code from your email, or one of your recovery codes. Changing the password ends your sign-in on every device.',
+          'Type the 6-digit code from your email. It expires in 10 minutes. If you cannot get to your email, use one of your recovery codes instead. Changing the password ends your sign-in on every device.',
           style: TextStyle(fontSize: 14, color: c.secondaryLabel, height: 1.35),
         ),
         const SizedBox(height: 20),
@@ -823,6 +852,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     return;
                   }
                   final messenger = ScaffoldMessenger.of(context);
+                  final startedOn = widget.store.authStage;
                   setState(() => _busy = true);
                   final error = await widget.store.completePasswordReset(
                     code: _resetCodeCtrl.text.trim(),
@@ -841,7 +871,32 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   messenger.showSnackBar(
                     const SnackBar(content: Text('Password changed. Sign in with the new password.')),
                   );
+                  if (widget.store.authStage != startedOn) return;
                   widget.store.setAuthStage(AuthFlowStage.signIn);
+                },
+        ),
+        const SizedBox(height: 10),
+        SecondaryButton(
+          label: 'Resend code',
+          onPressed: _busy
+              ? null
+              : () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  setState(() => _busy = true);
+                  final error = await widget.store.resendPasswordResetCode();
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  if (error != null) {
+                    _showError('Could not send the code', error);
+                    return;
+                  }
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'If this address has an account, a new code is emailed to it. Codes are spaced a minute apart.',
+                      ),
+                    ),
+                  );
                 },
         ),
       ],
@@ -870,7 +925,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Recovery codes (each works once)',
+                'If you cannot get to your email, use one of these codes on Forgot password to set a new password.',
                 style: TextStyle(fontSize: 13, color: c.secondaryLabel),
               ),
               const SizedBox(height: 6),
@@ -891,7 +946,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                   );
                   showAppToast(
                     context,
-                    'Recovery code copied',
+                    'Recovery codes copied',
                     icon: Icons.copy_rounded,
                   );
                 },
@@ -906,7 +961,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    'Copy code',
+                    'Copy codes',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -937,7 +992,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'It is shown once. If you lose every device, this code is how you get back in.',
+                  'They are shown once. Each works once. If you lose every device, a code is how you set a new password.',
                   style: TextStyle(
                     fontSize: 13,
                     color: c.isDark ? const Color(0xFFFFD699) : const Color(0xFF633806),
@@ -963,7 +1018,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
               ),
               Expanded(
                 child: Text(
-                  'I saved my recovery code somewhere safe',
+                  'I saved my recovery codes somewhere safe',
                   style: TextStyle(fontSize: 14, color: c.label),
                 ),
               ),
@@ -976,8 +1031,8 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
           onPressed: () {
             if (!_savedRecovery) {
               _showError(
-                'Save your recovery code first',
-                'Tick "I saved my recovery code somewhere safe" to confirm you have stored it. You will not see this code again.',
+                'Save your recovery codes first',
+                'Tick the box once you have stored all of them. You will not see these codes again.',
               );
               return;
             }
@@ -1073,7 +1128,7 @@ class _AuthFlowNavigatorState extends State<AuthFlowNavigator> {
         BackHeader(
           backLabel: 'Back',
           title: 'Set up this phone',
-          onBack: () => store.setAuthStage(AuthFlowStage.recoveryCode),
+          onBack: () => store.setAuthStage(AuthFlowStage.authenticated),
         ),
         const SizedBox(height: 16),
         const SectionLabel('Device name'),
