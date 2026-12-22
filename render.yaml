@@ -19,3 +19,23 @@ services:
         sync: false
       - key: MINDSYNC_SERPAPI_KEY
         sync: false
+
+  # Keep-alive cron job: pings /v1/health every 10 minutes so the free web service
+  # above does not go to sleep after 15 minutes without traffic.
+  # Script: Backend/scripts/keep_alive.py. Failed pings show as failed runs in Render.
+  - type: cron
+    name: mindsync-backend-keep-alive
+    runtime: python
+    rootDir: Backend
+    plan: starter
+    schedule: "*/10 * * * *"
+    buildCommand: pip install -r requirements.txt
+    startCommand: python scripts/keep_alive.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: MINDSYNC_BACKEND_HOST
+        fromService:
+          type: web
+          name: mindsync-backend
+          property: host
